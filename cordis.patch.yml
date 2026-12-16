@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-skill-hub
+      name: 'dsh-skill-hub'
+      config: {}

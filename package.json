@@ -1,0 +1,37 @@
+{
+  "name": "dsh-skill-hub",
+  "version": "0.1.4",
+  "description": "Skills Hub for DeepSeek Harness: browse loaded skills by scenario, filter by tag, insert commands into the composer, and curate descriptions in a management view.",
+  "license": "MIT",
+  "author": "X-K1230",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/X-K1230/dsh-skill-hub.git"
+  },
+  "homepage": "https://github.com/X-K1230/dsh-skill-hub#readme",
+  "bugs": {
+    "url": "https://github.com/X-K1230/dsh-skill-hub/issues"
+  },
+  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "skills"],
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["lib", "locale", "icon.svg", "cordis.patch.yml", "README.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-runtime", "@deepseek-ai/dsh-client-ui-slots"]
+    },
+    "engines": { "dsh": ">=0.2.0-rc.2" }
+  }
+}

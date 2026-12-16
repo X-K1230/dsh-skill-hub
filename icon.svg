@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="技能中心">
+  <defs>
+    <linearGradient id="g" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5B8CFF"/>
+      <stop offset=".55" stop-color="#5468F6"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#g)"/>
+  <g fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="16" y="16" width="13" height="13" rx="4"/>
+    <rect x="35" y="16" width="13" height="13" rx="4"/>
+    <rect x="16" y="35" width="13" height="13" rx="4"/>
+    <path d="M41.5 35v13M35 41.5h13"/>
+  </g>
+</svg>
