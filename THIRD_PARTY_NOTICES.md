@@ -1,6 +1,6 @@
 # 第三方说明
 
-本插件的「土豆工作法」内置场景文案与中文提示词例子，参考并改编自 [pstack](https://github.com/LaurenTan/pstack)，原项目采用 MIT 许可证：
+本插件的「土豆工作法」内置场景文案与中文提示词例子，参考并改编自 [pstack](https://github.com/cursor/plugins/tree/main/pstack)，原项目采用 MIT 许可证：
 
 ```text
 MIT License
