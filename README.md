@@ -1,6 +1,6 @@
 # 技能中心 · dsh-skill-hub
 
-一个给 DeepSeek Harness 用的技能浏览与管理插件。它在输入框旁增加「技能」入口，把已加载的 Skill 按使用场景排成卡片：先告诉你某个技能是做什么的、什么时候该用，再帮你把正确的 `/命令` 插入草稿。
+一个给 DeepSeek Harness 用的技能浏览与管理插件。它在输入框旁增加「技能」入口，把已加载的 Skill 按使用场景排成卡片：先告诉你某个技能是做什么的、什么时候该用，再帮你把正确的 `/命令` 插入草稿。源码使用 TypeScript 编写，仓库保留编译后的 JavaScript 产物供 DSH 直接加载。
 
 ![技能中心界面：按标签筛选、场景分组，以及带中文提示词例子的技能卡片](docs/screenshot.png)
 
@@ -21,7 +21,7 @@
 
 ### 从本地源码安装
 
-1. 克隆仓库到本机任意目录，记下它的绝对路径。
+1. 克隆仓库到本机任意目录，记下它的绝对路径。仓库已包含编译后的 `dist/`，安装插件不需要在 DSH 的 profile 里安装 TypeScript。
 2. 打开你正在使用的 DSH profile 的 `package.json`（位于 `$DSH_HOME/profiles/<profile>/package.json`），把插件加入依赖，例如：
 
    ```json
@@ -38,7 +38,7 @@
 4. 让该 profile 重新链接依赖。若它由 pnpm 管理，在 profile 目录执行 `pnpm install`；然后完全退出并重启 DSH。
 5. 输入框左侧出现「技能」按钮，点开后能看到技能卡片即安装成功。
 
-升级时替换源码、重跑对应 profile 的依赖安装并重启 DSH。只更新浏览器端代码时，有时刷新页面即可；宿主目录聚合和内置数据的更新需要重启才能完全生效。
+升级时拉取新版本、重跑对应 profile 的依赖安装并重启 DSH。只更新浏览器端代码时，有时刷新页面即可；宿主目录聚合和内置数据的更新需要重启才能完全生效。若你修改了源码，请先在仓库运行 `npm ci` 和 `npm run build`，再让 profile 更新依赖。
 
 ## 使用说明
 
@@ -56,42 +56,62 @@
 
 ## 开发与验证
 
-运行时只使用 Node.js 内置模块，无第三方运行时依赖。本仓库在 Windows 桌面版 DSH 上完成过真实界面验收；其他平台尚未实测。
+运行时只使用 Node.js 内置模块；TypeScript、esbuild 与类型声明仅在开发和构建时使用。本仓库在 Windows 桌面版 DSH 上完成过真实界面验收；其他平台尚未实测。
+
+开发需要 Node.js 22.18 或更高版本（工具脚本直接使用 Node 的类型擦除），然后运行：
 
 ```powershell
-node tools/build-seed.mjs
-node --check lib/client.js
-node --check lib/index.js
-node tools/client-smoke.mjs
-node tools/smoke.mjs
+npm ci
+npm run check
 ```
 
-- `tools/build-seed.mjs`：从 `tools/td-skills.md` 读取技能名称与说明，从 `tools/prompt-examples.json` 读取 57 条中文例子，生成 `lib/seed.js`，并同步客户端兼容所需的数据块。修改说明或例子后重新运行，不要手改生成结果。
-- `tools/smoke.mjs`：用临时 `DSH_HOME` 测试宿主接口的目录聚合、覆盖与重置、持久化、使用次数、分类增删改排序、旧数据迁移及同源校验，结束后自动清理临时目录。
-- `tools/client-smoke.mjs`：在 Node 虚拟沙箱中检查浏览器模块导出、插槽注册与释放、光标插入、重复命令合并、整框降级、场景／搜索／标签筛选、57 条提示词例子和旧宿主文案兼容。
+`npm run check` 依次执行严格类型检查、构建和两组行为回归。也可以单独运行：
 
-这些测试不能替代真实浏览器里的外观、滚动、焦点与点击验收；发布前建议在运行中的 DSH 里点一遍标签筛选、卡片插入和管理页保存。
+```powershell
+npm run typecheck
+npm run build
+npm test
+```
+
+- `src/types.ts`：宿主目录、持久化状态、编辑字段、客户端筛选模型等共享类型。
+- `src/index.ts`：宿主插件，负责读取 DSH 技能目录、维护本地存储、聚合自定义内容并提供同源 API。
+- `src/client.ts`：浏览器插件，负责入口按钮、卡片面板、标签与场景筛选、命令插入和管理页。它保留 DSH 的 `__ModuleLoader__` 包装，构建时只剥离类型，不把宿主提供的 React 打进产物。
+- `src/seed.ts`：由生成器产生的内置场景、说明、分类和提示词例子。不要手改；修改 `tools/td-skills.md` 或 `tools/prompt-examples.json` 后重新构建。
+- `tools/build-seed.ts`：校验 57 个土豆工作法技能及其例子，生成 `src/seed.ts`，并同步客户端兼容所需的常量。
+- `tools/smoke.ts`：用临时 `DSH_HOME` 测试构建出的宿主接口：目录聚合、覆盖与重置、持久化、使用次数、分类增删改排序、旧数据迁移及同源校验，结束后自动清理临时目录。
+- `tools/client-smoke.ts`：在 Node 虚拟沙箱中加载构建出的浏览器模块，检查导出、插槽注册与释放、光标插入、重复命令合并、整框降级、场景／搜索／标签筛选、57 条提示词例子和旧宿主文案兼容。
+
+这些脚本测试不能替代真实浏览器里的外观、滚动、焦点与点击验收；发布前建议在运行中的 DSH 里点一遍标签筛选、卡片插入和管理页保存。
 
 ## 兼容处理
 
-部分 DSH 版本在宿主进程中缓存旧版 `td-*` 默认场景文案。客户端会把仍是旧默认命令的场景规范化为新版「命令 + 例子」，但保留你真正自定义过的文案；新宿主直接从更新后的种子读取。`lib/index.js` 也只对外暴露同源目录、保存与统计接口，不提供技能源码写入能力。
+部分 DSH 版本在宿主进程中缓存旧版 `td-*` 默认场景文案。客户端会把仍是旧默认命令的场景规范化为新版「命令 + 例子」，但保留你真正自定义过的文案；新宿主直接从更新后的种子读取。`dist/index.js` 也只对外暴露同源目录、保存与统计接口，不提供技能源码写入能力。
 
 ## 目录结构
 
 ```text
 dsh-skill-hub/
-├─ lib/
-│  ├─ index.js           宿主插件：目录聚合、本地存储、分类与统计 API
-│  ├─ client.js          浏览器插件：入口按钮、卡片面板、筛选与管理页
-│  └─ seed.js            生成的场景、说明、分类与例子
-├─ locale/               中英文宿主文案
+├─ src/
+│  ├─ index.ts           宿主插件：目录聚合、本地存储、分类与统计 API
+│  ├─ client.ts          浏览器插件：入口按钮、卡片面板、筛选与管理页
+│  ├─ seed.ts            生成的场景、说明、分类与例子
+│  └─ types.ts           共享数据类型
+├─ dist/                 编译产物，供 DSH 直接加载，随仓库提供
+│  ├─ index.js
+│  ├─ client.js          浏览器插件（保留 __ModuleLoader__ 包装）
+│  ├─ seed.js
+│  └─ types.js
+├─ scripts/build.mjs     校验数据、编译宿主与客户端
 ├─ tools/
-│  ├─ build-seed.mjs     种子生成器
+│  ├─ build-seed.ts      类型化的种子生成器
 │  ├─ td-skills.md       土豆工作法技能说明数据
 │  ├─ prompt-examples.json  57 条可改写的提示词例子
-│  ├─ client-smoke.mjs   客户端行为回归
-│  └─ smoke.mjs          宿主接口回归
+│  ├─ client-smoke.ts    客户端行为回归
+│  └─ smoke.ts           宿主接口回归
+├─ locale/               中英文宿主文案
 ├─ docs/screenshot.png   界面截图
+├─ tsconfig.json         严格类型检查与工具配置
+├─ tsconfig.build.json   宿主构建配置
 ├─ cordis.patch.yml      DSH bundle 注册补丁
 ├─ icon.svg
 └─ package.json

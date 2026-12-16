@@ -1,5 +1,7 @@
-// 由 tools/build-seed.mjs 生成：内置说明只是初始值，运行时以 SkillRegistry 和用户覆盖为准。
-export const DEFAULT_CATEGORIES = [
+// 由 tools/build-seed.ts 生成，请勿手动编辑。
+import type { SkillCategory, SkillSeed } from "./types.js";
+
+export const DEFAULT_CATEGORIES: SkillCategory[] = [
   {
     "id": "workflow",
     "name": "思考与方案",
@@ -68,7 +70,7 @@ export const DEFAULT_CATEGORIES = [
   }
 ];
 
-export const SEED_META = {
+export const SEED_META: Record<string, SkillSeed> = {
   "td-architect": {
     "title": "架构先行",
     "summary": "写代码前先画出类型、函数签名、数据流和模块结构，确认形状正确后再实现",

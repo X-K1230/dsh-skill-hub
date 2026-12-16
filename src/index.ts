@@ -2,30 +2,64 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DEFAULT_CATEGORIES, SEED_META } from "./seed.js";
+import type { Catalog, HubState, SkillCategory, SkillPatch, SkillView, TextField, UsageEntry } from "./types.js";
 
 export const name = "dsh-skill-hub";
 export const inject = ["webServer", "skills"];
 
+interface RequestLike extends AsyncIterable<string | Uint8Array> {
+  url?: string;
+  method?: string;
+  headers?: Record<string, string | string[] | undefined>;
+}
+
+interface ResponseLike {
+  statusCode: number;
+  writeHead(status: number, headers: Record<string, string>): unknown;
+  end(body?: string): unknown;
+}
+
+interface SkillLister {
+  list(options: { cwd?: string }): Promise<unknown> | unknown;
+}
+
+interface HubContext {
+  skills: SkillLister;
+  webServer: {
+    register(route: { kind: "prefix"; path: string; handler: (req: RequestLike, res: ResponseLike) => unknown }): unknown;
+  };
+  effect(callback: () => unknown, label?: string): void;
+}
+
+interface Store {
+  read(): Promise<HubState>;
+  mutate<T>(change: (state: HubState) => T | Promise<T>): Promise<T>;
+}
+
 const BASE = "/_dsh/dsh-skill-hub";
 const STORE_VERSION = 1;
-const FIELDS = new Set(["title", "summary", "scenario", "categoryId", "hidden"]);
-const TEXT_LIMITS = { title: 80, summary: 600, scenario: 500 };
+const TEXT_FIELDS: readonly TextField[] = ["title", "summary", "scenario"];
+const TEXT_LIMITS: Record<TextField, number> = { title: 80, summary: 600, scenario: 500 };
+const TEXT_LABELS: Record<TextField, string> = { title: "显示名称", summary: "用途说明", scenario: "最佳场景与提示词例子" };
 const CATEGORY_ICONS = new Set(["compass", "code", "shield", "message", "layers", "palette", "play", "file", "sparkles", "plug", "box", "book", "star", "terminal", "heart"]);
 const FALLBACK_CATEGORY = "other";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 class HubError extends Error {
-  constructor(status, message) {
+  constructor(readonly status: number, message: string) {
     super(message);
-    this.status = status;
   }
 }
 
-function storageFile() {
+function storageFile(): string {
   const home = process.env.DSH_HOME || path.join(os.homedir(), ".dsh");
   return path.join(home, "storages", "dsh-skill-hub.json");
 }
 
-function freshState() {
+function freshState(): HubState {
   return {
     version: STORE_VERSION,
     categories: DEFAULT_CATEGORIES.map(c => ({ ...c })),
@@ -34,29 +68,36 @@ function freshState() {
   };
 }
 
-function normalizeState(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new HubError(500, "技能中心存储格式无效");
-  const categories = Array.isArray(value.categories)
-    ? value.categories.filter(c => c && typeof c.id === "string" && typeof c.name === "string").map(c => ({
-      id: c.id,
-      name: c.name,
+function normalizeState(value: unknown): HubState {
+  if (!isRecord(value)) throw new HubError(500, "技能中心存储格式无效");
+  const categories: SkillCategory[] = Array.isArray(value.categories)
+    ? value.categories.filter(c => isRecord(c) && typeof c.id === "string" && typeof c.name === "string").map(c => ({
+      id: c.id as string,
+      name: c.name as string,
       description: typeof c.description === "string" ? c.description : "",
       icon: typeof c.icon === "string" ? c.icon : "layers",
     }))
     : freshState().categories;
   if (!categories.some(c => c.id === FALLBACK_CATEGORY)) {
     const fallback = DEFAULT_CATEGORIES.find(c => c.id === FALLBACK_CATEGORY);
-    categories.push({ ...fallback });
+    if (fallback) categories.push({ ...fallback });
   }
-  return {
-    version: STORE_VERSION,
-    categories,
-    overrides: value.overrides && typeof value.overrides === "object" && !Array.isArray(value.overrides) ? value.overrides : {},
-    usage: value.usage && typeof value.usage === "object" && !Array.isArray(value.usage) ? value.usage : {},
-  };
+  const overrides: Record<string, SkillPatch> = {};
+  if (isRecord(value.overrides)) {
+    for (const [skillName, patch] of Object.entries(value.overrides)) {
+      if (isRecord(patch)) overrides[skillName] = patch as SkillPatch;
+    }
+  }
+  const usage: Record<string, UsageEntry> = {};
+  if (isRecord(value.usage)) {
+    for (const [skillName, entry] of Object.entries(value.usage)) {
+      if (isRecord(entry)) usage[skillName] = entry as Partial<UsageEntry> as UsageEntry;
+    }
+  }
+  return { version: STORE_VERSION, categories, overrides, usage };
 }
 
-function isLoopback(req) {
+function isLoopback(req: RequestLike): boolean {
   try {
     const raw = req.headers?.host;
     const hostValue = Array.isArray(raw) ? raw[0] : raw;
@@ -75,17 +116,17 @@ function isLoopback(req) {
   }
 }
 
-function send(res, status, payload) {
+function send(res: ResponseLike, status: number, payload: unknown): void {
   res.statusCode = status;
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(payload));
 }
 
-function ok(res, value) {
+function ok(res: ResponseLike, value: unknown): void {
   send(res, 200, { ok: true, value });
 }
 
-async function readBody(req, maxBytes = 64 * 1024) {
+async function readBody(req: RequestLike, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
   let body = "";
   let bytes = 0;
   for await (const chunk of req) {
@@ -95,15 +136,15 @@ async function readBody(req, maxBytes = 64 * 1024) {
   }
   if (!body) return {};
   try {
-    const parsed = JSON.parse(body);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not object");
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed)) throw new Error("not object");
     return parsed;
   } catch {
     throw new HubError(400, "请求内容不是有效的 JSON 对象");
   }
 }
 
-function requiredText(value, label, max) {
+function requiredText(value: unknown, label: string, max: number): string {
   if (typeof value !== "string") throw new HubError(400, `${label}必须是文本`);
   const result = value.trim();
   if (!result) throw new HubError(400, `${label}不能为空`);
@@ -111,7 +152,7 @@ function requiredText(value, label, max) {
   return result;
 }
 
-function optionalText(value, label, max) {
+function optionalText(value: unknown, label: string, max: number): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") throw new HubError(400, `${label}必须是文本`);
   const result = value.trim();
@@ -119,12 +160,12 @@ function optionalText(value, label, max) {
   return result;
 }
 
-function createStore() {
-  let loaded;
-  let state;
-  let queue = Promise.resolve();
+function createStore(): Store {
+  let loaded: Promise<void> | undefined;
+  let state: HubState | undefined;
+  let queue: Promise<void> = Promise.resolve();
 
-  async function ensure() {
+  async function ensure(): Promise<HubState> {
     if (!loaded) {
       loaded = (async () => {
         const file = storageFile();
@@ -132,7 +173,7 @@ function createStore() {
           const text = await fs.readFile(file, "utf8");
           state = normalizeState(JSON.parse(text));
         } catch (err) {
-          if (err && err.code === "ENOENT") state = freshState();
+          if (isRecord(err) && err.code === "ENOENT") state = freshState();
           else if (err instanceof SyntaxError) throw new HubError(500, "技能中心存储文件不是有效 JSON，已保留原文件");
           else throw err;
         }
@@ -144,56 +185,59 @@ function createStore() {
       loaded = undefined;
       throw err;
     }
+    if (!state) throw new HubError(500, "技能中心存储尚未就绪");
     return state;
   }
 
-  async function save() {
+  async function save(current: HubState): Promise<void> {
     const file = storageFile();
     await fs.mkdir(path.dirname(file), { recursive: true });
     const temp = `${file}.${process.pid}.tmp`;
-    await fs.writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    await fs.writeFile(temp, `${JSON.stringify(current, null, 2)}\n`, "utf8");
     await fs.rename(temp, file);
   }
 
-  async function read() {
+  async function read(): Promise<HubState> {
     await queue;
     return ensure();
   }
 
-  function mutate(change) {
+  function mutate<T>(change: (state: HubState) => T | Promise<T>): Promise<T> {
     const task = queue.then(async () => {
       const current = await ensure();
       const result = await change(current);
-      await save();
+      await save(current);
       return result;
     });
-    queue = task.catch(() => {});
+    queue = task.then(() => undefined, () => undefined);
     return task;
   }
 
   return { read, mutate };
 }
 
-function effectiveCategory(id, state) {
+function effectiveCategory(id: unknown, state: HubState): string {
   if (typeof id === "string" && state.categories.some(c => c.id === id)) return id;
   return FALLBACK_CATEGORY;
 }
 
-function makeCatalog(state, live) {
+function makeCatalog(state: HubState, live: readonly unknown[]): Catalog {
   const categoryIds = new Set(state.categories.map(c => c.id));
-  const skills = [];
-  for (const raw of live) {
-    if (!raw || typeof raw.name !== "string" || !raw.name.trim()) continue;
-    const name = raw.name.trim();
+  const skills: SkillView[] = [];
+  for (const candidate of live) {
+    if (!isRecord(candidate) || typeof candidate.name !== "string" || !candidate.name.trim()) continue;
+    const raw = candidate;
+    const name = (raw.name as string).trim();
     const seed = SEED_META[name];
-    const override = state.overrides[name] && typeof state.overrides[name] === "object" ? state.overrides[name] : {};
+    const override = isRecord(state.overrides[name]) ? state.overrides[name] : {};
     const title = typeof override.title === "string" && override.title ? override.title : (seed?.title || name);
     const originalSummary = typeof raw.description === "string" ? raw.description.trim() : "";
     const rawWhen = typeof raw.whenToUse === "string" ? raw.whenToUse.trim() : "";
     const seedCategory = seed && categoryIds.has(seed.categoryId) ? seed.categoryId : FALLBACK_CATEGORY;
     const categoryId = typeof override.categoryId === "string" && categoryIds.has(override.categoryId) ? override.categoryId : seedCategory;
-    const usage = state.usage[name] && typeof state.usage[name] === "object" ? state.usage[name] : {};
-    const invocation = raw.invocation && typeof raw.invocation === "object" ? raw.invocation : {};
+    const usage: Partial<UsageEntry> = state.usage[name] ?? {};
+    const invocation: Record<string, unknown> = isRecord(raw.invocation) ? raw.invocation : {};
+    const count = typeof usage.count === "number" && Number.isFinite(usage.count) ? usage.count : 0;
     skills.push({
       name,
       title,
@@ -203,13 +247,13 @@ function makeCatalog(state, live) {
       categoryId,
       hidden: override.hidden === true,
       kind: name.startsWith("td-") ? "poteto" : seed ? "builtin" : "installed",
-      source: typeof raw.source === "string" ? raw.source : (raw.provider && typeof raw.provider === "string" ? raw.provider : ""),
+      source: typeof raw.source === "string" ? raw.source : (typeof raw.provider === "string" ? raw.provider : ""),
       originalSummary,
       userInvocable: invocation.userInvocable !== false,
       modelInvocable: invocation.modelInvocable !== false,
-      usageCount: Number.isFinite(usage.count) ? usage.count : 0,
+      usageCount: count,
       lastUsedAt: typeof usage.lastUsedAt === "string" ? usage.lastUsedAt : null,
-      customized: Object.keys(override).some(key => FIELDS.has(key)),
+      customized: Object.keys(override).some(key => TEXT_FIELDS.includes(key as TextField) || key === "categoryId" || key === "hidden"),
       defaults: {
         title: seed?.title || name,
         summary: seed?.summary || originalSummary || "暂无说明，可在管理页补充。",
@@ -236,35 +280,39 @@ function makeCatalog(state, live) {
       visible: skills.filter(s => !s.hidden).length,
       categories: categories.filter(c => c.count > 0).length,
       customized: skills.filter(s => s.customized).length,
-      inserted: Object.values(state.usage).reduce((sum, item) => sum + (Number.isFinite(item?.count) ? item.count : 0), 0),
+      inserted: Object.values(state.usage).reduce((sum, item) => sum + (typeof item?.count === "number" && Number.isFinite(item.count) ? item.count : 0), 0),
     },
   };
 }
 
-function validatePatch(patch) {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new HubError(400, "缺少要修改的字段");
-  const clean = {};
+function validatePatch(patch: unknown): SkillPatch {
+  if (!isRecord(patch)) throw new HubError(400, "缺少要修改的字段");
+  const clean: SkillPatch = {};
   for (const [key, value] of Object.entries(patch)) {
-    if (!FIELDS.has(key)) throw new HubError(400, `不支持修改字段 ${key}`);
-    if (key === "hidden") {
-      if (typeof value !== "boolean") throw new HubError(400, "显示状态必须是布尔值");
-      clean.hidden = value;
-      continue;
+    switch (key) {
+      case "hidden":
+        if (typeof value !== "boolean") throw new HubError(400, "显示状态必须是布尔值");
+        clean.hidden = value;
+        break;
+      case "categoryId":
+        if (typeof value !== "string") throw new HubError(400, "分类编号必须是文本");
+        clean.categoryId = value.trim();
+        break;
+      case "title":
+      case "summary":
+      case "scenario": {
+        const text = optionalText(value, TEXT_LABELS[key], TEXT_LIMITS[key]);
+        if (text !== undefined) clean[key] = text;
+        break;
+      }
+      default:
+        throw new HubError(400, `不支持修改字段 ${key}`);
     }
-    if (key === "categoryId") {
-      if (typeof value !== "string") throw new HubError(400, "分类编号必须是文本");
-      clean.categoryId = value.trim();
-      continue;
-    }
-    const limit = TEXT_LIMITS[key];
-    const label = { title: "显示名称", summary: "用途说明", scenario: "最佳场景与提示词例子" }[key];
-    const text = optionalText(value, label, limit);
-    if (text !== undefined) clean[key] = text;
   }
   return clean;
 }
 
-async function handle(req, res, ctx, store) {
+async function handle(req: RequestLike, res: ResponseLike, ctx: HubContext, store: Store): Promise<void> {
   if (!isLoopback(req)) {
     send(res, 403, { ok: false, error: { code: "forbidden", message: "仅允许本机页面访问" } });
     return;
@@ -272,12 +320,12 @@ async function handle(req, res, ctx, store) {
   const url = new URL(req.url || "/", "http://localhost");
   const sub = url.pathname.startsWith(BASE) ? url.pathname.slice(BASE.length) || "/" : "";
   const method = req.method || "GET";
-  const fail = (status, message) => send(res, status, { ok: false, error: { code: status === 400 ? "bad_request" : status === 404 ? "not_found" : "skill_hub_error", message } });
+  const fail = (status: number, message: string) => send(res, status, { ok: false, error: { code: status === 400 ? "bad_request" : status === 404 ? "not_found" : "skill_hub_error", message } });
 
   try {
     if (method === "GET" && sub === "/catalog") {
       const state = await store.read();
-      const options = {};
+      const options: { cwd?: string } = {};
       const cwd = url.searchParams.get("cwd");
       if (cwd && cwd.length <= 1024) options.cwd = cwd;
       const live = await ctx.skills.list(options);
@@ -298,14 +346,20 @@ async function handle(req, res, ctx, store) {
       const skillName = body.name.trim();
       const patch = validatePatch(body.patch);
       const result = await store.mutate(state => {
-        const current = state.overrides[skillName] && typeof state.overrides[skillName] === "object" ? { ...state.overrides[skillName] } : {};
-        for (const [key, value] of Object.entries(patch)) {
-          if (key === "hidden") {
-            if (value) current.hidden = true;
-            else delete current.hidden;
-            continue;
-          }
-          if (key === "categoryId" && !state.categories.some(c => c.id === value)) throw new HubError(400, "选择的分类已不存在，请刷新后重试");
+        const stored = state.overrides[skillName];
+        const current: SkillPatch = isRecord(stored) ? { ...stored } : {};
+        if ("hidden" in patch) {
+          if (patch.hidden) current.hidden = true;
+          else delete current.hidden;
+        }
+        if (patch.categoryId !== undefined) {
+          if (!state.categories.some(c => c.id === patch.categoryId)) throw new HubError(400, "选择的分类已不存在，请刷新后重试");
+          if (patch.categoryId === "") delete current.categoryId;
+          else current.categoryId = patch.categoryId;
+        }
+        for (const key of TEXT_FIELDS) {
+          const value = patch[key];
+          if (value === undefined) continue;
           if (value === "") delete current[key];
           else current[key] = value;
         }
@@ -318,7 +372,8 @@ async function handle(req, res, ctx, store) {
     }
     if (sub === "/skill/reset") {
       if (typeof body.name !== "string" || !body.name.trim()) throw new HubError(400, "缺少有效的技能名称");
-      await store.mutate(state => { delete state.overrides[body.name.trim()]; });
+      const skillName = body.name.trim();
+      await store.mutate(state => { delete state.overrides[skillName]; });
       ok(res, { reset: true });
       return;
     }
@@ -326,8 +381,8 @@ async function handle(req, res, ctx, store) {
       if (typeof body.name !== "string" || !body.name.trim() || body.name.length > 200) throw new HubError(400, "缺少有效的技能名称");
       const skillName = body.name.trim();
       const result = await store.mutate(state => {
-        const previous = state.usage[skillName] && typeof state.usage[skillName] === "object" ? state.usage[skillName] : {};
-        const next = { count: (Number.isFinite(previous.count) ? previous.count : 0) + 1, lastUsedAt: new Date().toISOString() };
+        const previous: Partial<UsageEntry> = state.usage[skillName] ?? {};
+        const next = { count: (typeof previous.count === "number" && Number.isFinite(previous.count) ? previous.count : 0) + 1, lastUsedAt: new Date().toISOString() };
         state.usage[skillName] = next;
         return next;
       });
@@ -335,7 +390,7 @@ async function handle(req, res, ctx, store) {
       return;
     }
     if (sub === "/category/upsert") {
-      const category = body.category && typeof body.category === "object" ? body.category : body;
+      const category: Record<string, unknown> = isRecord(body.category) ? body.category : body;
       const result = await store.mutate(state => {
         if (typeof category.id === "string" && category.id) {
           const existing = state.categories.find(c => c.id === category.id);
@@ -346,7 +401,7 @@ async function handle(req, res, ctx, store) {
           existing.name = nextName;
           existing.description = nextDesc || "";
           if (category.icon !== undefined) {
-            if (!CATEGORY_ICONS.has(category.icon)) throw new HubError(400, "不支持的分类图标");
+            if (typeof category.icon !== "string" || !CATEGORY_ICONS.has(category.icon)) throw new HubError(400, "不支持的分类图标");
             existing.icon = category.icon;
           }
           return existing;
@@ -355,8 +410,8 @@ async function handle(req, res, ctx, store) {
         if (state.categories.some(c => c.name === nextName)) throw new HubError(400, "已有同名分类");
         const description = optionalText(category.description, "分类说明", 160) || "";
         const icon = category.icon === undefined ? "layers" : category.icon;
-        if (!CATEGORY_ICONS.has(icon)) throw new HubError(400, "不支持的分类图标");
-        const created = { id: `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`, name: nextName, description, icon };
+        if (typeof icon !== "string" || !CATEGORY_ICONS.has(icon)) throw new HubError(400, "不支持的分类图标");
+        const created: SkillCategory = { id: `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`, name: nextName, description, icon };
         const otherAt = state.categories.findIndex(c => c.id === FALLBACK_CATEGORY);
         if (otherAt === -1) state.categories.push(created);
         else state.categories.splice(otherAt, 0, created);
@@ -367,11 +422,12 @@ async function handle(req, res, ctx, store) {
     }
     if (sub === "/category/reorder") {
       if (!Array.isArray(body.ids)) throw new HubError(400, "缺少分类顺序");
+      const requestedIds: unknown[] = body.ids;
       const result = await store.mutate(state => {
         const known = new Map(state.categories.map(c => [c.id, c]));
-        const ids = body.ids.filter(id => typeof id === "string" && known.has(id));
+        const ids = requestedIds.filter((id): id is string => typeof id === "string" && known.has(id));
         if (ids.length !== known.size || new Set(ids).size !== known.size) throw new HubError(400, "分类列表已变化，请刷新后重试");
-        state.categories = ids.map(id => known.get(id));
+        state.categories = ids.map(id => known.get(id)!);
         return { ordered: state.categories.length };
       });
       ok(res, result);
@@ -380,14 +436,15 @@ async function handle(req, res, ctx, store) {
     if (sub === "/category/delete") {
       if (typeof body.id !== "string" || !body.id) throw new HubError(400, "缺少分类编号");
       if (body.id === FALLBACK_CATEGORY) throw new HubError(400, "“其他技能”是兜底分类，不能删除");
+      const categoryId = body.id;
       const result = await store.mutate(state => {
-        const index = state.categories.findIndex(c => c.id === body.id);
+        const index = state.categories.findIndex(c => c.id === categoryId);
         if (index === -1) throw new HubError(404, "要删除的分类不存在");
         state.categories.splice(index, 1);
         for (const override of Object.values(state.overrides)) {
-          if (override && override.categoryId === body.id) override.categoryId = FALLBACK_CATEGORY;
+          if (override && override.categoryId === categoryId) override.categoryId = FALLBACK_CATEGORY;
         }
-        return { deleted: body.id };
+        return { deleted: categoryId };
       });
       ok(res, result);
       return;
@@ -399,7 +456,7 @@ async function handle(req, res, ctx, store) {
   }
 }
 
-export function apply(ctx) {
+export function apply(ctx: HubContext): void {
   const store = createStore();
   ctx.effect(() => ctx.webServer.register({
     kind: "prefix",

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { apply } from "../lib/index.js";
+const { apply } = await import(new URL("../dist/index.js", import.meta.url).href) as typeof import("../src/index.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const testHome = path.join(here, "..", ".test-dsh-home");
@@ -10,13 +10,13 @@ await fs.rm(testHome, { recursive: true, force: true });
 process.env.DSH_HOME = testHome;
 
 async function boot() {
-  let route;
-  const requestedOptions = [];
-  const ctx = {
-    effect(fn) { return fn(); },
-    webServer: { register(value) { route = value; return () => {}; } },
+  let route: any;
+  const requestedOptions: unknown[] = [];
+  const ctx: any = {
+    effect(fn: () => unknown) { return fn(); },
+    webServer: { register(value: any) { route = value; return () => {}; } },
     skills: {
-      async list(options) {
+      async list(options: unknown) {
         requestedOptions.push(options);
         return [
           { name: "td-architect", description: "Plan types before writing code.", whenToUse: "Non-trivial design work.", invocation: { userInvocable: true, modelInvocable: true }, source: "user-dsh", provider: "filesystem" },
@@ -29,7 +29,7 @@ async function boot() {
   apply(ctx);
   assert.equal(route.kind, "prefix");
   assert.equal(route.path, "/_dsh/dsh-skill-hub");
-  async function call(method, suffix, body, headers = {}) {
+  async function call(method: string, suffix: string, body?: unknown, headers: Record<string, string> = {}) {
     const raw = body === undefined ? "" : JSON.stringify(body);
     const req = {
       method,
@@ -39,10 +39,10 @@ async function boot() {
     };
     let status = 0;
     let text = "";
-    const res = {
+    const res: any = {
       statusCode: 0,
-      writeHead(code) { status = code; },
-      end(chunk) { text += String(chunk ?? ""); },
+      writeHead(code: number) { status = code; },
+      end(chunk?: unknown) { text += String(chunk ?? ""); },
     };
     await route.handler(req, res);
     return { status, payload: JSON.parse(text) };
@@ -58,10 +58,10 @@ try {
   assert.deepEqual(requestedOptions.at(-1), { cwd: testCwd });
   let catalog = r.payload.value;
   assert.equal(catalog.stats.total, 2);
-  assert.equal(catalog.skills.find((s) => s.name === "td-architect").kind, "poteto");
-  assert.equal(catalog.skills.find((s) => s.name === "custom-review-skill").kind, "installed");
+  assert.equal(catalog.skills.find((s: any) => s.name === "td-architect").kind, "poteto");
+  assert.equal(catalog.skills.find((s: any) => s.name === "custom-review-skill").kind, "installed");
 
-  const categoryId = catalog.categories.find((c) => c.id !== "other").id;
+  const categoryId = catalog.categories.find((c: any) => c.id !== "other").id;
   r = await call("POST", "/skill/update", { name: "custom-review-skill", patch: { title: "变更审查", summary: "检查改动风险。", scenario: "提交代码前。", categoryId, hidden: true } });
   assert.equal(r.status, 200);
   assert.equal(r.payload.value.saved, true);
@@ -79,7 +79,7 @@ try {
   const second = await boot();
   r = await second.call("GET", "/catalog");
   catalog = r.payload.value;
-  let item = catalog.skills.find((s) => s.name === "custom-review-skill");
+  let item = catalog.skills.find((s: any) => s.name === "custom-review-skill");
   assert.equal(item.title, "变更审查");
   assert.equal(item.summary, "检查改动风险。");
   assert.equal(item.scenario, "提交代码前。");
@@ -95,7 +95,7 @@ try {
   r = await second.call("POST", "/category/delete", { id: "other" });
   assert.equal(r.status, 400);
   r = await second.call("GET", "/catalog");
-  item = r.payload.value.skills.find((s) => s.name === "custom-review-skill");
+  item = r.payload.value.skills.find((s: any) => s.name === "custom-review-skill");
   assert.equal(item.categoryId, "other");
   assert.equal(item.title, "变更审查");
 
@@ -104,7 +104,7 @@ try {
   r = await second.call("POST", "/skill/reset", { name: "custom-review-skill" });
   assert.equal(r.status, 200);
   r = await second.call("GET", "/catalog");
-  item = r.payload.value.skills.find((s) => s.name === "custom-review-skill");
+  item = r.payload.value.skills.find((s: any) => s.name === "custom-review-skill");
   assert.equal(item.title, "custom-review-skill");
   assert.equal(item.summary, "Review a change.");
   assert.equal(item.customized, false);

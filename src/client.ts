@@ -1,17 +1,44 @@
+import type { Catalog, CatalogCategory, ComposerActions, HubStateView, SkillKind, SkillTagInfo, SkillView, UsageEntry } from "./types.js";
+
+declare global {
+  interface Window {
+    __ModuleLoader__: { load(definition: { id: string; factory: (require: (id: string) => unknown) => { inject?: string[]; apply?: (ctx: HubSlotContext) => void } }): void };
+  }
+}
+
+interface Toast { id: number; message: string; type: string }
+interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; manager: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number }
+type CommandHit = { start: number; end: number };
+type Tone = { color: string; soft: string };
+interface PanelPosition { left: number; bottom: number; width: number; height: number }
+interface SkillDraft { title: string; summary: string; scenario: string; categoryId: string; hidden: boolean }
+interface SkillCardProps { skill: SkillView; category: CatalogCategory; tone: Tone; onPick: () => void }
+interface CategoryRowProps { category: CatalogCategory; index: number; total: number; tone: Tone; busy: boolean; onMove: (delta: number) => void }
+interface BrowseTag extends SkillTagInfo { count: number; total: number }
+interface SkillGroupView { category: CatalogCategory; items: SkillView[] }
+interface BrowseModel {
+  categories: CatalogCategory[]; visible: SkillView[]; needle: string; activeId: string; activeTag: string; scoped: SkillView[];
+  tags: BrowseTag[]; matches: SkillView[]; activeTagInfo: SkillTagInfo | null; filterNotes: string[]; groups: SkillGroupView[];
+  activeCategory: CatalogCategory | null; activeTone: Tone; totalVisible: number;
+}
+interface HubApi { ok?: boolean; error?: { message?: string }; value?: unknown }
+interface HubSlotContext { effect(callback: () => unknown, label?: string): void; slots: { inject(name: string, callback: () => unknown): unknown; register(options: { name: string; id: string; order: number; label: () => string }, component: unknown): unknown } }
+interface FallbackResult { ok: boolean; error?: string; existing?: boolean; deduped?: boolean; fallback?: boolean }
+
 window.__ModuleLoader__.load({
   id: "dsh-skill-hub",
-  factory: (require) => {
-    var module = { exports: {} };
-    var exports = module.exports;
+  factory: (require: (id: string) => unknown) => {
+    const module: { exports: { inject?: string[]; apply?: (ctx: HubSlotContext) => void } } = { exports: {} };
+    const exports = module.exports;
     Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 
-    const React = require("react");
-    const ReactDOM = require("react-dom");
+    const React = require("react") as typeof import("react");
+    const ReactDOM = require("react-dom") as typeof import("react-dom");
     const h = React.createElement;
     const { useState, useEffect, useLayoutEffect, useRef } = React;
     const BASE = "/_dsh/dsh-skill-hub";
     // BEGIN PROMPT EXAMPLES (generated from tools/prompt-examples.json)
-    const DEFAULT_PROMPT_EXAMPLES =     {
+    const DEFAULT_PROMPT_EXAMPLES: Record<string, string> =     {
       "td-architect": "先帮我设计订单退款的类型和状态流，确认结构正确后再写代码。",
       "td-arena": "针对缓存失效方案，给我三个独立实现，再比较选出最好的。",
       "td-automate-me": "把我每次先看证据再改代码的偏好，沉淀成一个专属工作模式。",
@@ -73,7 +100,7 @@ window.__ModuleLoader__.load({
     // END PROMPT EXAMPLES
 
     // ---------- 模块状态与同源桥 ----------
-    const G = {
+    const G: ClientGlobals = {
       catalog: null,
       loading: false,
       error: null,
@@ -89,10 +116,10 @@ window.__ModuleLoader__.load({
       composerActions: null,
       lastLoadedAt: 0,
     };
-    const listeners = new Set();
-    let toastTimer = null;
+    const listeners = new Set<() => void>();
+    let toastTimer: ReturnType<typeof setTimeout> | undefined;
     let loadSeq = 0;
-    let currentLoad = null;
+    let currentLoad: Promise<Catalog | null> | null = null;
 
     function emit() {
       for (const listener of Array.from(listeners)) {
@@ -109,8 +136,8 @@ window.__ModuleLoader__.load({
       return G;
     }
 
-    async function api(path, body) {
-      const init = body === undefined
+    async function api(path: string, body?: unknown): Promise<unknown> {
+      const init: RequestInit = body === undefined
         ? { method: "GET", headers: { "accept": "application/json" } }
         : { method: "POST", headers: { "content-type": "application/json", "accept": "application/json" }, body: JSON.stringify(body) };
       let response;
@@ -119,16 +146,16 @@ window.__ModuleLoader__.load({
       } catch (_) {
         throw new Error("连接不上技能中心服务，请确认插件宿主已加载。");
       }
-      let payload;
+      let payload: HubApi | null;
       try { payload = await response.json(); } catch (_) { throw new Error("技能中心返回了无法识别的内容。"); }
       if (!response.ok || !payload || payload.ok !== true) throw new Error(payload && payload.error && payload.error.message ? payload.error.message : "操作没有成功，请稍后重试。");
       return payload.value;
     }
 
-    function normalizeCatalog(value) {
+    function normalizeCatalog(value: Catalog | null | undefined): Catalog | null | undefined {
       if (!value || !Array.isArray(value.skills)) return value;
       let changed = false;
-      const skills = value.skills.map((skill) => {
+      const skills = value.skills.map((skill): SkillView => {
         if (!skill || typeof skill.name !== "string" || !skill.defaults) return skill;
         const example = DEFAULT_PROMPT_EXAMPLES[skill.name];
         if (!example) return skill;
@@ -143,7 +170,7 @@ window.__ModuleLoader__.load({
       return changed ? { ...value, skills } : value;
     }
 
-    async function reloadCatalog(options) {
+    async function reloadCatalog(options?: { force?: boolean }): Promise<Catalog | null> {
       const force = !!(options && options.force);
       if (currentLoad && !force) return currentLoad;
       const seq = ++loadSeq;
@@ -153,14 +180,14 @@ window.__ModuleLoader__.load({
       const job = (async () => {
         try {
           const query = G.cwd ? `?cwd=${encodeURIComponent(G.cwd)}` : "";
-          const value = await api(`/catalog${query}`);
+          const value = await api(`/catalog${query}`) as Catalog;
           if (seq !== loadSeq) return G.catalog;
-          G.catalog = normalizeCatalog(value);
+          G.catalog = normalizeCatalog(value) ?? null;
           G.error = null;
           G.lastLoadedAt = Date.now();
           return G.catalog;
         } catch (err) {
-          if (seq === loadSeq) G.error = err && err.message ? err.message : String(err);
+          if (seq === loadSeq) G.error = err instanceof Error ? err.message : String(err);
           return G.catalog;
         } finally {
           if (seq === loadSeq) G.loading = false;
@@ -171,7 +198,7 @@ window.__ModuleLoader__.load({
       try { return await job; } finally { if (currentLoad === job) currentLoad = null; }
     }
 
-    function notify(message, type) {
+    function notify(message: string, type?: string): void {
       const id = Date.now() + Math.random();
       G.toast = { id, message, type: type || "success" };
       clearTimeout(toastTimer);
@@ -213,28 +240,28 @@ window.__ModuleLoader__.load({
       emit();
     }
 
-    function commandHits(draft, name) {
+    function commandHits(draft: unknown, name: string): CommandHit[] {
       const text = typeof draft === "string" ? draft : "";
       const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const pattern = new RegExp(`(^|\\s)\\/${escaped}(?=\\s|$)`, "g");
-      const hits = [];
+      const hits: CommandHit[] = [];
       let match;
       while ((match = pattern.exec(text)) !== null) hits.push({ start: match.index, end: pattern.lastIndex });
       return hits;
     }
 
-    function compactRepeatedCommand(draft, name) {
+    function compactRepeatedCommand(draft: string, name: string): string {
       const hits = commandHits(draft, name);
       if (hits.length < 2) return draft;
       let result = draft;
       for (let index = hits.length - 1; index >= 1; index -= 1) {
-        const hit = hits[index];
+        const hit = hits[index]!;
         result = result.slice(0, hit.start) + result.slice(hit.end);
       }
       return result.replace(/[ \t]{2,}/g, " ");
     }
 
-    function insertCommand(name) {
+    function insertCommand(name: string): FallbackResult {
       const actions = G.composerActions;
       const token = `/${name} `;
       if (!actions) return { ok: false, error: "输入框还没准备好，请稍后再试。" };
@@ -253,7 +280,7 @@ window.__ModuleLoader__.load({
       try {
         if (typeof actions.captureInsertion === "function" && typeof actions.insertText === "function") {
           const cap = actions.captureInsertion();
-          if (cap && Number.isFinite(cap.draftRev) && Number.isFinite(cap.start) && Number.isFinite(cap.end)) {
+          if (cap && typeof cap.draftRev === "number" && Number.isFinite(cap.draftRev) && typeof cap.start === "number" && Number.isFinite(cap.start) && typeof cap.end === "number" && Number.isFinite(cap.end)) {
             const atEnd = cap.start === cap.end && cap.start >= current.length;
             const gap = atEnd && current && !/\s$/.test(current) ? " " : "";
             const done = actions.insertText(gap + token, { draftRev: cap.draftRev, start: cap.start, end: cap.end });
@@ -266,7 +293,7 @@ window.__ModuleLoader__.load({
           let existing = current;
           if (!existing) {
             const root = document.querySelector('[data-composer-card] [contenteditable="true"]');
-            existing = root ? String(root.innerText || root.textContent || "").replace(/\u00a0/g, " ") : "";
+            existing = root ? String((root as HTMLElement).innerText || root.textContent || "").replace(/\u00a0/g, " ") : "";
           }
           const fallbackHits = commandHits(existing, name);
           if (fallbackHits.length > 1) {
@@ -283,14 +310,15 @@ window.__ModuleLoader__.load({
       return { ok: false, error: "没能写入输入框，请先点一下输入框再试。" };
     }
 
-    function chooseSkill(skill) {
+    function chooseSkill(skill: SkillView): void {
       const result = insertCommand(skill.name);
-      if (!result.ok) { notify(result.error, "error"); return; }
+      if (!result.ok) { notify(result.error || "没能写入输入框，请稍后再试。", "error"); return; }
       G.picker = false;
       G.manager = false;
       G.toast = null;
       emit();
-      api("/usage/bump", { name: skill.name }).then((usage) => {
+      api("/usage/bump", { name: skill.name }).then((rawUsage) => {
+        const usage = rawUsage as UsageEntry;
         if (!G.catalog) return;
         const target = G.catalog.skills.find((item) => item.name === skill.name);
         if (target) {
@@ -303,7 +331,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- 图标与配色 ----------
-    const ICONS = {
+    const ICONS: Record<string, string> = {
       hub: '<rect x="3" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2.2"/><path d="M17.25 13.5v7.5M13.5 17.25h7.5"/>',
       search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>',
       x: '<path d="M18 6 6 18M6 6l12 12"/>',
@@ -339,7 +367,7 @@ window.__ModuleLoader__.load({
       heart: '<path d="M12 20.5S3.5 15.4 3.5 9.3A4.6 4.6 0 0 1 12 6.8a4.6 4.6 0 0 1 8.5 2.5c0 6.1-8.5 11.2-8.5 11.2z"/>',
     };
 
-    function Icon(props) {
+    function Icon(props: { name: string; size?: number; className?: string; weight?: number }) {
       return h("svg", {
         className: "skh-svg" + (props.className ? " " + props.className : ""),
         width: props.size || 16,
@@ -369,13 +397,13 @@ window.__ModuleLoader__.load({
       { color: "#70A11C", soft: "rgba(112,161,28,.13)" },
     ];
 
-    function toneFor(catalog, categoryId) {
+    function toneFor(catalog: Catalog | null | undefined, categoryId: string): Tone {
       const cats = catalog && Array.isArray(catalog.categories) ? catalog.categories : [];
       const index = cats.findIndex((item) => item.id === categoryId);
       return PALETTE[(index < 0 ? 9 : index) % PALETTE.length];
     }
 
-    function Portal(props) {
+    function Portal(props: { children?: React.ReactNode }) {
       if (typeof document === "undefined") return props.children;
       if (ReactDOM && typeof ReactDOM.createPortal === "function") return ReactDOM.createPortal(props.children, document.body);
       return props.children;
@@ -403,7 +431,7 @@ window.__ModuleLoader__.load({
         title: "打开技能中心：按场景找技能，一键插入调用命令",
         "aria-haspopup": "dialog",
         "aria-expanded": G.picker ? "true" : "false",
-        onClick: (event) => {
+        onClick: (event: any) => {
           event.preventDefault();
           event.stopPropagation();
           if (G.picker) closePicker(); else openPicker();
@@ -416,19 +444,20 @@ window.__ModuleLoader__.load({
 
     // ---------- 技能浏览面板 ----------
     // ---------- 浏览面板 ----------
-    const KIND_TAGS = {
+    const KIND_TAGS: Record<SkillKind, SkillTagInfo> = {
       poteto: { id: "poteto", label: "土豆工作法", color: "#7558e8", soft: "rgba(117,88,232,.11)" },
       builtin: { id: "builtin", label: "DSH 自带", color: "#2563c9", soft: "rgba(37,99,201,.1)" },
       installed: { id: "installed", label: "已装扩展", color: "#0f8a72", soft: "rgba(15,138,114,.1)" },
     };
-    const KIND_TAG_ORDER = ["poteto", "builtin", "installed"];
+    const KIND_TAG_ORDER: SkillKind[] = ["poteto", "builtin", "installed"];
+    function isKindTag(value: string): value is SkillKind { return value === "poteto" || value === "builtin" || value === "installed"; }
 
-    function browseModel(catalog, state) {
+    function browseModel(catalog: Catalog | null | undefined, state: HubStateView): BrowseModel {
       const categories = catalog ? catalog.categories : [];
       const visible = catalog ? catalog.skills.filter((skill) => !skill.hidden) : [];
       const needle = String(state.query || "").trim().toLowerCase();
       const activeId = state.activeCat !== "all" && categories.some((c) => c.id === state.activeCat) ? state.activeCat : "all";
-      const activeTag = state.activeTag !== "all" && KIND_TAGS[state.activeTag] ? state.activeTag : "all";
+      const activeTag: SkillKind | "all" = state.activeTag !== "all" && isKindTag(state.activeTag) ? state.activeTag : "all";
       const scoped = visible.filter((skill) => {
         if (activeId !== "all" && skill.categoryId !== activeId) return false;
         if (!needle) return true;
@@ -441,23 +470,23 @@ window.__ModuleLoader__.load({
       })).filter((tag) => tag.total > 0);
       const matches = activeTag === "all" ? scoped : scoped.filter((skill) => skill.kind === activeTag);
       const activeTagInfo = activeTag === "all" ? null : KIND_TAGS[activeTag];
-      const filterNotes = [];
+      const filterNotes: string[] = [];
       if (needle) filterNotes.push(`关键词「${String(state.query).trim()}」`);
       if (activeTagInfo) filterNotes.push(`标签「${activeTagInfo.label}」`);
       const groups = categories.map((category) => ({
         category,
         items: matches.filter((skill) => skill.categoryId === category.id).sort((a, b) => (b.usageCount - a.usageCount) || String(a.title).localeCompare(String(b.title), "zh-CN")),
       })).filter((group) => group.items.length > 0 && (activeId === "all" || group.category.id === activeId));
-      const activeCategory = activeId === "all" ? null : categories.find((c) => c.id === activeId);
+      const activeCategory = activeId === "all" ? null : categories.find((c) => c.id === activeId) ?? null;
       const activeTone = activeCategory ? toneFor(catalog, activeCategory.id) : { color: "#4F6EF7", soft: "rgba(79,110,247,.12)" };
       return { categories, visible, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible: visible.length };
     }
 
-    function useAnchoredPosition(active) {
-      const [pos, setPos] = useState(null);
+    function useAnchoredPosition(active: boolean): PanelPosition | null {
+      const [pos, setPos] = useState<PanelPosition | null>(null);
       useLayoutEffect(() => {
         if (!active) { setPos(null); return undefined; }
-        let frame = null;
+        let frame: number | null = null;
         const compute = () => {
           try {
             const entry = document.querySelector("[data-dsh-skill-hub-entry]");
@@ -489,16 +518,16 @@ window.__ModuleLoader__.load({
       return pos;
     }
 
-    function PickerPortal(props) {
+    function PickerPortal(props: any) {
       const g = useStore();
       let liveDraft = "";
       try {
-        if (typeof props.useInput === "function") liveDraft = props.useInput((state) => state && typeof state.draft === "string" ? state.draft : "");
+        if (typeof props.useInput === "function") liveDraft = props.useInput((state: any) => state && typeof state.draft === "string" ? state.draft : "");
       } catch (_) { liveDraft = G.draft || ""; }
       G.draft = typeof liveDraft === "string" ? liveDraft : "";
-      let sessionState = null;
+      let sessionState: any = null;
       try {
-        if (typeof props.useSession === "function") sessionState = props.useSession((state) => state || null);
+        if (typeof props.useSession === "function") sessionState = props.useSession((state: any) => state || null);
       } catch (_) { sessionState = null; }
       if (props.inputActions) G.composerActions = props.inputActions;
       const meta = sessionState && sessionState.meta && typeof sessionState.meta === "object" ? sessionState.meta : {};
@@ -516,9 +545,9 @@ window.__ModuleLoader__.load({
       const pos = useAnchoredPosition(open);
       useEffect(() => {
         if (!open) return undefined;
-        const onKey = (event) => { if (event.key === "Escape") { event.preventDefault(); closePicker(); } };
-        const onDown = (event) => {
-          const target = event.target;
+        const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); closePicker(); } };
+        const onDown = (event: MouseEvent) => {
+          const target = event.target as Element | null;
           if (target && target.closest && (target.closest("[data-dsh-skill-hub-picker]") || target.closest("[data-dsh-skill-hub-entry]"))) return;
           closePicker();
         };
@@ -544,16 +573,16 @@ window.__ModuleLoader__.load({
             type: "text", value: g.query, autoFocus: true, spellCheck: false,
             placeholder: "搜一搜：调视频、查根因、写文档、做图表…",
             "aria-label": "搜索技能",
-            onChange: (event) => { G.query = event.target.value; emit(); },
+            onChange: (event: any) => { G.query = (event.target as HTMLInputElement).value; emit(); },
           }),
           g.query ? h("button", { type: "button", className: "skh-search-clear", "aria-label": "清空搜索", onClick: () => { G.query = ""; emit(); } }, h(Icon, { name: "x", size: 13 })) : null),
         h("button", { type: "button", className: "skh-btn skh-manage-entry", onClick: openManager, title: "管理技能的名称、场景分类、用途解释与显示状态" },
           h(Icon, { name: "sliders", size: 15 }), h("span", null, "管理技能")),
         h("button", { type: "button", className: "skh-iconbtn skh-picker-close", "aria-label": "关闭技能中心", onClick: closePicker }, h(Icon, { name: "x", size: 17 })));
 
-      let tagbar = null;
+      let tagbar: any = null;
       if (catalog) {
-        const tagButtons = [
+        const tagButtons: any[] = [
           h("button", {
             type: "button", className: "skh-filterchip" + (activeTag === "all" ? " is-active" : ""), "aria-pressed": activeTag === "all",
             onClick: () => { G.activeTag = "all"; emit(); },
@@ -579,7 +608,7 @@ window.__ModuleLoader__.load({
           h("div", { className: "skh-tagfilters" }, tagButtons));
       }
 
-      let body;
+      let body: any;
       if (!catalog && g.loading) {
         body = h("div", { className: "skh-center skh-loading" },
           h("div", { className: "skh-spinner" }),
@@ -658,13 +687,13 @@ window.__ModuleLoader__.load({
       return h(Portal, null, panel);
     }
 
-    function scenarioParts(skill) {
+    function scenarioParts(skill: Pick<SkillView, "scenario">): { intro: string; example: string } {
       const lines = String(skill.scenario || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
       const example = lines.slice(1).join(" ").replace(/^例[：:]\s*/, "");
       return { intro: lines[0] || "", example };
     }
 
-    function SkillCard(props) {
+    function SkillCard(props: SkillCardProps) {
       const skill = props.skill;
       const category = props.category;
       const tone = props.tone;
@@ -696,11 +725,11 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- 管理页：技能清单 ----------
-    function snapshot(skill) {
+    function snapshot(skill: SkillView | null | undefined): SkillDraft {
       return skill ? { title: skill.title, summary: skill.summary, scenario: skill.scenario, categoryId: skill.categoryId, hidden: !!skill.hidden } : { title: "", summary: "", scenario: "", categoryId: "other", hidden: false };
     }
 
-    function SkillsAdmin(props) {
+    function SkillsAdmin(props: { catalog: Catalog }) {
       const catalog = props.catalog;
       const first = catalog.skills.find((skill) => !skill.hidden) || catalog.skills[0] || null;
       const [selectedName, setSelectedName] = useState(first ? first.name : "");
@@ -719,7 +748,7 @@ window.__ModuleLoader__.load({
 
       const needle = listQuery.trim().toLowerCase();
       const listed = catalog.skills.filter((skill) => !needle || [skill.title, skill.name, skill.summary, skill.scenario].some((text) => String(text || "").toLowerCase().includes(needle)));
-      const dirtyKeys = [];
+      const dirtyKeys: string[] = [];
       if ((draft.title || "").trim() !== sel.title) dirtyKeys.push("title");
       if ((draft.summary || "").trim() !== sel.summary) dirtyKeys.push("summary");
       if ((draft.scenario || "").trim() !== sel.scenario) dirtyKeys.push("scenario");
@@ -729,12 +758,12 @@ window.__ModuleLoader__.load({
       const selTone = toneFor(catalog, sel.categoryId);
       const selCategory = catalog.categories.find((category) => category.id === sel.categoryId) || catalog.categories[catalog.categories.length - 1];
 
-      const change = (field, value) => setDraft((previous) => ({ ...previous, [field]: value }));
+      const change = (field: keyof SkillDraft, value: string | boolean) => setDraft((previous) => ({ ...previous, [field]: value }));
 
       async function save() {
         if (!dirty || saving) return;
-        const patch = {};
-        for (const field of ["title", "summary", "scenario"]) {
+        const patch: Record<string, unknown> = {};
+        for (const field of ["title", "summary", "scenario"] as const) {
           const next = String(draft[field] || "").trim();
           if (next !== sel[field]) patch[field] = next;
         }
@@ -747,7 +776,7 @@ window.__ModuleLoader__.load({
           await reloadCatalog({ force: true });
           notify("已保存，新的说明会立即出现在技能面板里。");
         } catch (err) {
-          notify(err.message || "保存失败", "error");
+          notify(err instanceof Error ? err.message : "保存失败", "error");
         } finally {
           setSaving(false);
         }
@@ -761,7 +790,7 @@ window.__ModuleLoader__.load({
           await reloadCatalog({ force: true });
           notify("已恢复这个技能的默认名称、说明与分类。");
         } catch (err) {
-          notify(err.message || "恢复失败", "error");
+          notify(err instanceof Error ? err.message : "恢复失败", "error");
         } finally {
           setSaving(false);
           setConfirmReset(false);
@@ -772,7 +801,7 @@ window.__ModuleLoader__.load({
         h("div", { className: "skh-list-head" },
           h("label", { className: "skh-search skh-search-small" },
             h(Icon, { name: "search", size: 15 }),
-            h("input", { type: "text", value: listQuery, placeholder: "搜索要管理的技能…", "aria-label": "搜索要管理的技能", onChange: (event) => setListQuery(event.target.value) }),
+            h("input", { type: "text", value: listQuery, placeholder: "搜索要管理的技能…", "aria-label": "搜索要管理的技能", onChange: (event: any) => setListQuery((event.target as HTMLInputElement).value) }),
             listQuery ? h("button", { type: "button", className: "skh-search-clear", "aria-label": "清空列表搜索", onClick: () => setListQuery("") }, h(Icon, { name: "x", size: 12 })) : null),
           h("div", { className: "skh-list-meta" }, `共 ${listed.length} 个技能` + (listed.length !== catalog.skills.length ? `（全部 ${catalog.skills.length}）` : ""))),
         h("div", { className: "skh-listscroll" },
@@ -801,11 +830,11 @@ window.__ModuleLoader__.load({
         h("div", { className: "skh-form" },
           h("label", { className: "skh-field" },
             h("span", { className: "skh-field-label" }, h("strong", null, "显示名称"), h("small", null, "在列表里一眼认出的短标题，留空恢复默认")),
-            h("input", { type: "text", value: draft.title, maxLength: 80, placeholder: `默认：${sel.defaults.title}`, onChange: (event) => change("title", event.target.value) })),
+            h("input", { type: "text", value: draft.title, maxLength: 80, placeholder: `默认：${sel.defaults.title}`, onChange: (event: any) => change("title", (event.target as HTMLInputElement).value) })),
           h("div", { className: "skh-form-row" },
             h("label", { className: "skh-field skh-field-grow" },
               h("span", { className: "skh-field-label" }, h("strong", null, "使用场景分类"), h("small", null, "决定它出现在面板的哪个分组")),
-              h("select", { value: draft.categoryId, onChange: (event) => change("categoryId", event.target.value) }, catalog.categories.map((category) => h("option", { key: category.id, value: category.id }, `${category.name}（${category.count}）`)))),
+              h("select", { value: draft.categoryId, onChange: (event: any) => change("categoryId", (event.target as HTMLInputElement).value) }, catalog.categories.map((category) => h("option", { key: category.id, value: category.id }, `${category.name}（${category.count}）`)))),
             h("div", { className: "skh-field skh-field-switch" },
               h("span", { className: "skh-field-label" }, h("strong", null, "在技能面板显示"), h("small", null, draft.hidden ? "当前已隐藏，只能在这里看到" : "当前可见，会出现在浏览面板")),
               h("button", {
@@ -815,10 +844,10 @@ window.__ModuleLoader__.load({
               }, h("span", { className: "skh-switch-knob" })))),
           h("label", { className: "skh-field" },
             h("span", { className: "skh-field-label" }, h("strong", null, "给用户看的解释"), h("small", null, "一两句话说明它能帮你做什么，避免术语堆砌")),
-            h("textarea", { rows: 3, value: draft.summary, maxLength: 600, placeholder: `默认：${sel.defaults.summary}`, onChange: (event) => change("summary", event.target.value) })),
+            h("textarea", { rows: 3, value: draft.summary, maxLength: 600, placeholder: `默认：${sel.defaults.summary}`, onChange: (event: any) => change("summary", (event.target as HTMLInputElement).value) })),
           h("label", { className: "skh-field" },
             h("span", { className: "skh-field-label" }, h("strong", null, "最佳场景与提示词例子"), h("small", null, "第一行写调用命令，换行后写用户可直接改用的提示词例子")),
-            h("textarea", { rows: 3, value: draft.scenario, maxLength: 500, placeholder: `默认：${sel.defaults.scenario}`, onChange: (event) => change("scenario", event.target.value) }))),
+            h("textarea", { rows: 3, value: draft.scenario, maxLength: 500, placeholder: `默认：${sel.defaults.scenario}`, onChange: (event: any) => change("scenario", (event.target as HTMLInputElement).value) }))),
         h("div", { className: "skh-ed-foot" },
           h("div", { className: "skh-ed-foot-left" },
             h("button", { type: "button", className: "skh-btn", disabled: !dirty || saving, onClick: () => setDraft(snapshot(sel)) }, h(Icon, { name: "undo", size: 15 }), "撤销修改"),
@@ -834,7 +863,7 @@ window.__ModuleLoader__.load({
     // ---------- 管理页：场景分类 ----------
     const CATEGORY_ICON_CHOICES = ["layers", "compass", "sparkles", "code", "shield", "message", "palette", "play", "file", "book", "plug", "terminal", "heart", "star", "box"];
 
-    function CategoryRow(props) {
+    function CategoryRow(props: CategoryRowProps) {
       const cat = props.category;
       const [editName, setEditName] = useState(cat.name);
       const [editDesc, setEditDesc] = useState(cat.description || "");
@@ -850,7 +879,7 @@ window.__ModuleLoader__.load({
           await api("/category/upsert", { category: { id: cat.id, name: editName, description: editDesc } });
           await reloadCatalog({ force: true });
           notify(`已保存场景「${editName.trim()}」。`);
-        } catch (err) { notify(err.message || "保存分类失败", "error"); } finally { setSaving(false); }
+        } catch (err) { notify(err instanceof Error ? err.message : "保存分类失败", "error"); } finally { setSaving(false); }
       }
       async function remove() {
         if (isFallback) return;
@@ -860,18 +889,18 @@ window.__ModuleLoader__.load({
           await api("/category/delete", { id: cat.id });
           await reloadCatalog({ force: true });
           notify(cat.count > 0 ? `已删除场景，原来的 ${cat.count} 个技能已归入「其他技能」。` : "已删除这个空场景。");
-        } catch (err) { notify(err.message || "删除分类失败", "error"); setConfirming(false); setSaving(false); }
+        } catch (err) { notify(err instanceof Error ? err.message : "删除分类失败", "error"); setConfirming(false); setSaving(false); }
       }
       return h("div", { className: "skh-catcard" + (dirty ? " is-dirty" : ""), style: { "--skh-cat": props.tone.color, "--skh-cat-soft": props.tone.soft } },
         h("div", { className: "skh-catcard-head" },
           h("span", { className: "skh-catcard-icon" }, h(Icon, { name: cat.icon || "layers", size: 20 })),
           h("span", { className: "skh-catcard-title" },
-            isFallback ? h("strong", null, editName || cat.name) : h("input", { type: "text", value: editName, maxLength: 30, "aria-label": "分类名称", placeholder: "分类名称", onChange: (event) => setEditName(event.target.value) }),
+            isFallback ? h("strong", null, editName || cat.name) : h("input", { type: "text", value: editName, maxLength: 30, "aria-label": "分类名称", placeholder: "分类名称", onChange: (event: any) => setEditName((event.target as HTMLInputElement).value) }),
             h("small", null, `${cat.count} 个技能` + (cat.visibleCount !== cat.count ? `，其中 ${cat.visibleCount} 个可见` : isFallback ? " · 兜底分类不可删除" : ""))),
           h("div", { className: "skh-catcard-order" },
             h("button", { type: "button", className: "skh-iconbtn skh-iconbtn-small", title: "上移", "aria-label": "上移分类", disabled: props.index === 0 || props.busy, onClick: () => props.onMove(-1) }, h(Icon, { name: "up", size: 15 })),
             h("button", { type: "button", className: "skh-iconbtn skh-iconbtn-small", title: "下移", "aria-label": "下移分类", disabled: props.index === props.total - 1 || props.busy, onClick: () => props.onMove(1) }, h(Icon, { name: "down", size: 15 })))),
-        h("textarea", { className: "skh-catcard-desc", rows: 2, value: editDesc, maxLength: 160, placeholder: "写一句这个场景适合处理什么…", "aria-label": "分类说明", onChange: (event) => setEditDesc(event.target.value) }),
+        h("textarea", { className: "skh-catcard-desc", rows: 2, value: editDesc, maxLength: 160, placeholder: "写一句这个场景适合处理什么…", "aria-label": "分类说明", onChange: (event: any) => setEditDesc((event.target as HTMLInputElement).value) }),
         h("div", { className: "skh-catcard-actions" },
           h("button", { type: "button", className: "skh-btn skh-btn-small skh-btn-quiet" + (confirming ? " is-danger" : ""), disabled: isFallback || saving || props.busy, title: isFallback ? "“其他技能”是兜底分类，不能删除" : "删除分类", onClick: remove }, h(Icon, { name: "trash", size: 14 }), confirming ? (cat.count > 0 ? `确认删除？${cat.count} 个技能移到其他` : "再点一次确认删除") : "删除"),
           h("span", { className: "skh-flexspacer" }),
@@ -880,7 +909,7 @@ window.__ModuleLoader__.load({
             h("button", { type: "button", className: "skh-btn skh-btn-small skh-btn-primary", disabled: saving, onClick: save }, saving ? "保存中…" : "保存")) : h("span", { className: "skh-catcard-saved" }, h(Icon, { name: "check", size: 13 }), "已同步")));
     }
 
-    function CategoriesAdmin(props) {
+    function CategoriesAdmin(props: { catalog: Catalog }) {
       const catalog = props.catalog;
       const [adding, setAdding] = useState(false);
       const [newName, setNewName] = useState("");
@@ -889,7 +918,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false);
       const tone = adding ? PALETTE[catalog.categories.length % PALETTE.length] : null;
 
-      async function move(id, delta) {
+      async function move(id: string, delta: number) {
         const ids = catalog.categories.map((category) => category.id);
         const from = ids.indexOf(id);
         const to = from + delta;
@@ -900,7 +929,7 @@ window.__ModuleLoader__.load({
           await api("/category/reorder", { ids });
           await reloadCatalog({ force: true });
           notify("已调整场景的浏览顺序。");
-        } catch (err) { notify(err.message || "调整顺序失败", "error"); } finally { setBusy(false); }
+        } catch (err) { notify(err instanceof Error ? err.message : "调整顺序失败", "error"); } finally { setBusy(false); }
       }
 
       async function create() {
@@ -911,10 +940,10 @@ window.__ModuleLoader__.load({
           await reloadCatalog({ force: true });
           notify(`新场景「${newName.trim()}」已创建，现在可以把技能归到这里。`);
           setNewName(""); setNewDesc(""); setNewIcon("layers"); setAdding(false);
-        } catch (err) { notify(err.message || "创建场景失败", "error"); } finally { setBusy(false); }
+        } catch (err) { notify(err instanceof Error ? err.message : "创建场景失败", "error"); } finally { setBusy(false); }
       }
 
-      const creator = adding ? h("div", { className: "skh-newcat", style: { "--skh-cat": tone.color, "--skh-cat-soft": tone.soft } },
+      const creator = tone ? h("div", { className: "skh-newcat", style: { "--skh-cat": tone.color, "--skh-cat-soft": tone.soft } },
         h("div", { className: "skh-newcat-head" },
           h("span", { className: "skh-catcard-icon" }, h(Icon, { name: newIcon, size: 20 })),
           h("strong", null, "新建使用场景"),
@@ -922,9 +951,9 @@ window.__ModuleLoader__.load({
           h("button", { type: "button", className: "skh-iconbtn skh-iconbtn-small", "aria-label": "取消新建场景", disabled: busy, onClick: () => setAdding(false) }, h(Icon, { name: "x", size: 15 }))),
         h("div", { className: "skh-newcat-fields" },
           h("label", { className: "skh-field skh-field-grow" }, h("span", { className: "skh-field-label" }, h("strong", null, "场景名称"), h("small", null, "最好是一个动作或时刻，而不是抽象名词")),
-            h("input", { type: "text", value: newName, maxLength: 30, autoFocus: true, placeholder: "例如：数据分析、上线前检查、客户沟通", onChange: (event) => setNewName(event.target.value) })),
+            h("input", { type: "text", value: newName, maxLength: 30, autoFocus: true, placeholder: "例如：数据分析、上线前检查、客户沟通", onChange: (event: any) => setNewName((event.target as HTMLInputElement).value) })),
           h("label", { className: "skh-field skh-field-grow" }, h("span", { className: "skh-field-label" }, h("strong", null, "一句话说明"), h("small", null, "告诉用户这个分组适合处理什么")),
-            h("input", { type: "text", value: newDesc, maxLength: 160, placeholder: "例如：读数据、找规律、做图表和交付结论。", onChange: (event) => setNewDesc(event.target.value) }))),
+            h("input", { type: "text", value: newDesc, maxLength: 160, placeholder: "例如：读数据、找规律、做图表和交付结论。", onChange: (event: any) => setNewDesc((event.target as HTMLInputElement).value) }))),
         h("div", { className: "skh-iconpick" }, h("span", { className: "skh-iconpick-label" }, "选个图标"),
           CATEGORY_ICON_CHOICES.map((icon) => h("button", { key: icon, type: "button", className: "skh-iconchoice" + (newIcon === icon ? " is-active" : ""), "aria-label": `图标 ${icon}`, title: icon, onClick: () => setNewIcon(icon) }, h(Icon, { name: icon, size: 16 })))),
         h("div", { className: "skh-newcat-foot" },
@@ -950,7 +979,7 @@ window.__ModuleLoader__.load({
       const open = g.manager;
       useEffect(() => {
         if (!open) return undefined;
-        const onKey = (event) => { if (event.key === "Escape") { event.preventDefault(); closeManager(); } };
+        const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); closeManager(); } };
         document.addEventListener("keydown", onKey, true);
         return () => document.removeEventListener("keydown", onKey, true);
       }, [open]);
@@ -967,7 +996,7 @@ window.__ModuleLoader__.load({
         h("span", { className: "skh-flexspacer" }),
         stats ? h("span", { className: "skh-m-stats", title: `共 ${stats.total} 个技能，其中 ${stats.visible} 个在面板可见，${stats.customized} 个已自定义` }, `${stats.visible} 个可见`, h("i", null), `${stats.categories} 个场景`) : null,
         h("button", { type: "button", className: "skh-iconbtn", "aria-label": "关闭管理页", title: "关闭，回到对话", onClick: closeManager }, h(Icon, { name: "x", size: 18 })));
-      let body;
+      let body: any;
       if (catalog) {
         body = h("div", { className: "skh-m-body" }, g.tab === "skills" ? h(SkillsAdmin, { catalog }) : h(CategoriesAdmin, { catalog }), h(Toast, null));
       } else if (g.error) {
@@ -981,7 +1010,7 @@ window.__ModuleLoader__.load({
         body = h("div", { className: "skh-m-body skh-m-loading" }, loadingBox);
       }
       const manager = h("div", { className: "skh-manager", role: "dialog", "aria-modal": "true", "aria-label": "技能中心管理页" }, head, body);
-      const shell = h("div", { className: "skh-root skh-manager-backdrop", onMouseDown: (event) => { if (event.target === event.currentTarget) closeManager(); } }, manager);
+      const shell = h("div", { className: "skh-root skh-manager-backdrop", onMouseDown: (event: any) => { if (event.target === event.currentTarget) closeManager(); } }, manager);
       return h(Portal, null, shell);
     }
 
@@ -1271,7 +1300,7 @@ window.__ModuleLoader__.load({
 
     const inject = ["slots"];
 
-    function apply(ctx) {
+    function apply(ctx: HubSlotContext) {
       if (typeof document !== "undefined") {
         let style = document.getElementById("dsh-skill-hub-style");
         if (!style) {

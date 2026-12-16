@@ -5,17 +5,17 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-let code = fs.readFileSync(path.join(here, "..", "lib", "client.js"), "utf8");
+let code = fs.readFileSync(path.join(here, "..", "dist", "client.js"), "utf8");
 const exportMarker = "module.exports = { inject, apply };";
 assert.equal(code.includes(exportMarker), true);
 code = code.replace(exportMarker, "module.exports = { inject, apply, __test: { insertCommand, G, browseModel, normalizeCatalog, scenarioParts } };");
-const examples = JSON.parse(fs.readFileSync(path.join(here, "prompt-examples.json"), "utf8"));
-const canonical = (name) => `/${name}\n例：${examples[name]}`;
+const examples: Record<string, string> = JSON.parse(fs.readFileSync(path.join(here, "prompt-examples.json"), "utf8"));
+const canonical = (name: string) => `/${name}\n例：${examples[name]}`;
 
-const sandbox = {
+const sandbox: any = {
   console,
   window: {
-    __ModuleLoader__: { load(definition) { this.definition = definition; } },
+    __ModuleLoader__: { load(this: any, definition: any) { this.definition = definition; } },
     addEventListener() {},
     removeEventListener() {},
     innerWidth: 1400,
@@ -29,16 +29,16 @@ const sandbox = {
 };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
-vm.runInContext(code, sandbox, { filename: "dsh-skill-hub/lib/client.js" });
+vm.runInContext(code, sandbox, { filename: "dsh-skill-hub/dist/client.js" });
 const definition = sandbox.window.__ModuleLoader__.definition;
 assert.equal(definition.id, "dsh-skill-hub");
 const reactStub = { createElement() {}, useState() {}, useEffect() {}, useLayoutEffect() {}, useRef() {}, useReducer() {} };
 const ReactDOMStub = { createPortal() {} };
-const exported = definition.factory((id) => id === "react" ? reactStub : ReactDOMStub);
+const exported = definition.factory((id: string) => id === "react" ? reactStub : ReactDOMStub);
 assert.equal(typeof exported.apply, "function");
 assert.equal(JSON.stringify(Array.from(exported.inject)), JSON.stringify(["slots"]));
 const { insertCommand, G, browseModel, normalizeCatalog, scenarioParts } = exported.__test;
-const same = (actual, expected) => assert.equal(JSON.stringify(actual), JSON.stringify(expected));
+const same = (actual: unknown, expected: unknown) => assert.equal(JSON.stringify(actual), JSON.stringify(expected));
 
 const mockCatalog = {
   categories: [
@@ -55,16 +55,16 @@ const mockCatalog = {
     { name: "third-party", title: "第三方插件", summary: "社区提供的扩展", scenario: "使用已装扩展", kind: "installed", categoryId: "verify", hidden: false, usageCount: 0 },
   ],
 };
-const namesOf = (model) => Array.from(model.matches, (skill) => skill.name).sort();
+const namesOf = (model: any) => Array.from(model.matches, (skill: any) => skill.name).sort();
 const allModel = browseModel(mockCatalog, { query: "", activeCat: "all", activeTag: "all" });
 same(namesOf(allModel), ["bailian-cli", "dsh-doc", "td-architect", "td-typescript-best-practices", "third-party"]);
-same(Array.from(allModel.tags, (tag) => [tag.id, tag.label, tag.count]), [["poteto", "土豆工作法", 2], ["builtin", "DSH 自带", 2], ["installed", "已装扩展", 1]]);
-same(browseModel(mockCatalog, { query: "", activeCat: "all", activeTag: "poteto" }).matches.map((skill) => skill.name).sort(), ["td-architect", "td-typescript-best-practices"]);
-same(browseModel(mockCatalog, { query: "", activeCat: "code", activeTag: "poteto" }).matches.map((skill) => skill.name), ["td-typescript-best-practices"]);
+same(Array.from(allModel.tags, (tag: any) => [tag.id, tag.label, tag.count]), [["poteto", "土豆工作法", 2], ["builtin", "DSH 自带", 2], ["installed", "已装扩展", 1]]);
+same(browseModel(mockCatalog, { query: "", activeCat: "all", activeTag: "poteto" }).matches.map((skill: any) => skill.name).sort(), ["td-architect", "td-typescript-best-practices"]);
+same(browseModel(mockCatalog, { query: "", activeCat: "code", activeTag: "poteto" }).matches.map((skill: any) => skill.name), ["td-typescript-best-practices"]);
 const codeScoped = browseModel(mockCatalog, { query: "", activeCat: "code", activeTag: "poteto" });
-same(Array.from(codeScoped.tags, (tag) => [tag.id, tag.count]), [["poteto", 1], ["builtin", 1], ["installed", 0]]);
-same(browseModel(mockCatalog, { query: "边界", activeCat: "all", activeTag: "poteto" }).matches.map((skill) => skill.name), ["td-typescript-best-practices"]);
-same(Array.from(browseModel(mockCatalog, { query: "DSH", activeCat: "all", activeTag: "all" }).matches, (skill) => skill.name), ["dsh-doc"]);
+same(Array.from(codeScoped.tags, (tag: any) => [tag.id, tag.count]), [["poteto", 1], ["builtin", 1], ["installed", 0]]);
+same(browseModel(mockCatalog, { query: "边界", activeCat: "all", activeTag: "poteto" }).matches.map((skill: any) => skill.name), ["td-typescript-best-practices"]);
+same(Array.from(browseModel(mockCatalog, { query: "DSH", activeCat: "all", activeTag: "all" }).matches, (skill: any) => skill.name), ["dsh-doc"]);
 same(namesOf(browseModel(mockCatalog, { query: "", activeCat: "all", activeTag: "不存在" })), ["bailian-cli", "dsh-doc", "td-architect", "td-typescript-best-practices", "third-party"]);
 same(Array.from(browseModel(mockCatalog, { query: "", activeCat: "verify", activeTag: "poteto" }).filterNotes), ["标签「土豆工作法」"]);
 same(Array.from(browseModel(null, { query: "", activeCat: "all", activeTag: "all" }).tags), []);
@@ -93,13 +93,13 @@ same(cardParts, { intro: "/td-swarm", example: examples["td-swarm"] });
 same(scenarioParts({ scenario: "写插件时查文档" }), { intro: "写插件时查文档", example: "" });
 same(scenarioParts({ scenario: "第一行\n例：第二行" }), { intro: "第一行", example: "第二行" });
 
-let calls = [];
+let calls: any[] = [];
 let inserted = true;
 G.draft = "帮我看看";
 G.composerActions = {
   captureInsertion() { return { draftRev: 3, start: 4, end: 4 }; },
-  insertText(text, range) { calls.push(["insert", text, range]); return inserted; },
-  setDraft(text) { calls.push(["draft", text]); },
+  insertText(text: string, range: unknown) { calls.push(["insert", text, range]); return inserted; },
+  setDraft(text: string) { calls.push(["draft", text]); },
 };
 same(insertCommand("td-architect"), { ok: true });
 same(calls.at(-1), ["insert", " /td-architect ", { draftRev: 3, start: 4, end: 4 }]);
@@ -147,14 +147,14 @@ assert.equal(insertCommand("td-why").ok, false);
 
 let effects = 0;
 let disposers = 0;
-const cleanups = [];
-const names = [];
+const cleanups: Array<() => void> = [];
+const names: string[] = [];
 exported.apply({
   slots: {
-    inject(name, callback) { names.push(name); return () => { disposers += 1; }; },
-    register(options) { assert.ok(options.id.startsWith("dsh-skill-hub-")); return () => {}; },
+    inject(name: string, _callback: any) { names.push(name); return () => { disposers += 1; }; },
+    register(options: any) { assert.ok(options.id.startsWith("dsh-skill-hub-")); return () => {}; },
   },
-  effect(callback) { effects += 1; const cleanup = callback(); cleanups.push(cleanup); return cleanup; },
+  effect(callback: () => any) { effects += 1; const cleanup = callback(); cleanups.push(cleanup); return cleanup; },
 });
 assert.equal(effects, 3);
 for (const cleanup of cleanups) cleanup();

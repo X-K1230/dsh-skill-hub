@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { SkillCategory, SkillSeed } from "../src/types.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sheet = fs.readFileSync(path.join(root, "tools", "td-skills.md"), "utf8");
-const promptExamples = JSON.parse(fs.readFileSync(path.join(root, "tools", "prompt-examples.json"), "utf8"));
+const promptExamples = JSON.parse(fs.readFileSync(path.join(root, "tools", "prompt-examples.json"), "utf8")) as Record<string, unknown>;
 
-export const categories = [
+export const categories: SkillCategory[] = [
   { id: "workflow", name: "思考与方案", description: "把需求想透、拆解步骤、比较方案，在动手前先做关键决定。", icon: "compass" },
   { id: "code", name: "编码与重构", description: "写更稳、更清晰的代码：类型、边界、结构与必要的注释。", icon: "code" },
   { id: "verify", name: "验证与调试", description: "先找根因，再用测试、审查、基准或形式化方法证明它有效。", icon: "shield" },
@@ -20,10 +21,10 @@ export const categories = [
   { id: "other", name: "其他技能", description: "尚未归类的技能，可在管理页为它们指定更合适的场景。", icon: "box" },
 ];
 const catIds = new Set(categories.map(c => c.id));
-const tdCat = {
+const tdCat: Record<string, string> = {
   "td-principle-build-the-lever": "verify",
 };
-const tdCategory = {
+const tdCategory: Record<string, string> = {
   "td-mode": "workflow", "td-architect": "workflow", "td-arena": "workflow", "td-in-your-own-words": "workflow",
   "td-interrogate": "workflow", "td-figure-it-out": "workflow", "td-sharpen": "workflow", "td-principle-attack-the-premise": "workflow",
   "td-principle-exhaust-the-design-space": "workflow", "td-principle-foundational-thinking": "workflow", "td-principle-outcome-oriented-execution": "workflow",
@@ -40,14 +41,14 @@ const tdCategory = {
   "td-recall": "context", "td-ketchup": "context", "td-ketchup-video": "context", "td-reflect": "context", "td-show-me-your-work": "context", "td-automate-me": "context",
   "td-correct": "context", "td-no-prose": "context", "td-principle-guard-the-context-window": "context", "td-principle-encode-lessons-in-structure": "context",
 };
-const tdSummary = {
+const tdSummary: Record<string, string> = {
   "td-mode": "先想清楚再动手，少写更稳的代码，用证据验收，并且说人话。",
   "td-bro": "把上一条消息翻译成没有行话的大白话。",
   "td-unslop": "去掉套话开场、空洞排比、过度免责和重复总结，让文字像真人写的。",
   "td-automate-me": "把你反复表现出的工作偏好，沉淀成可长期使用的专属模式。",
   "td-reflect": "从这次对话里提炼可复用的经验，并真正落到技能或规则上，而不只是写感想。",
 };
-const tdMeta = {};
+const tdMeta: Record<string, SkillSeed> = {};
 for (const line of sheet.split(/\r?\n/)) {
   const m = line.match(/^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*`([^`]+)`\s*\|$/);
   if (!m) continue;
@@ -76,7 +77,7 @@ for (const name of Object.keys(promptExamples)) {
   if (!tdMeta[name]) throw new Error(`prompt example has no matching td skill: ${name}`);
 }
 
-const official = {
+const official: Record<string, [string, string, string]> = {
   archify: ["图表与架构图", "把系统架构、工作流、时序、数据流、生命周期或类关系画成可交互的单文件 HTML，支持明暗主题、动效和 SVG/图片导出。", "需要画出经代码证据核对的架构图，或希望把复杂流程变成可探索的可视化时。"],
   "bailian-cli": ["百炼命令行中心", "阿里云百炼与 DashScope 的命令行入口，覆盖应用调用、向量、重排、模型目录、用量配额、工作空间、MCP 市场等。", "准备使用 bl 命令或管理百炼云端资源时。"],
   "bailian-docs-llm-wiki": ["百炼知识库查询", "查询百炼官方技术文档：模型规格、上下文窗口、价格、限流配额、API 参数、应用开发与多模态能力。", "需要权威的百炼模型参数、报错解释、限流或计费规则时。"],
@@ -124,7 +125,7 @@ const official = {
   "style-sampling": ["风格化系列视频", "学习一个已有视频的成熟风格，再围绕新主题制作同风格的整集视频。", "希望新视频像某个参考作品一样，例如拼贴解说、金融解说、科学动画或 3D 品牌解说时。"],
   "talking-head-recut": ["口播重剪（兼容入口）", "旧口播剪辑技能的兼容入口，按当前目录描述转交给官方 HyperFrames 技能处理。", "旧提示词仍写 talking-head-recut 时；新任务建议直接调用 hyperframes。"],
 };
-const officialCat = {
+const officialCat: Record<string, string> = {
   archify: "visual", genui: "visual", "personalized-pages": "visual", office: "office",
   figma: "video", slideshow: "video", "media-use": "video", "style-sampling": "video", "reverse-any-video": "video", "remotion-to-hyperframes": "video",
   "jev-decision": "workflow",
@@ -133,23 +134,25 @@ const officialCat = {
 for (const key of Object.keys(official)) {
   if (!officialCat[key]) officialCat[key] = key.startsWith("bailian-") ? "ai" : key.startsWith("hyperframes") || ["embedded-captions", "faceless-explainer", "general-video", "motion-graphics", "music-to-video", "pr-to-video", "product-launch-video", "talking-head-recut"].includes(key) ? "video" : "other";
 }
-const meta = { ...tdMeta };
+const meta: Record<string, SkillSeed> = { ...tdMeta };
 for (const [name, [title, summary, scenario]] of Object.entries(official)) {
-  meta[name] = { title, summary, scenario, categoryId: officialCat[name] };
+  const categoryId = officialCat[name];
+  if (!categoryId) throw new Error(`missing category for ${name}`);
+  meta[name] = { title, summary, scenario, categoryId };
 }
 for (const [name, value] of Object.entries(meta)) {
   if (!catIds.has(value.categoryId)) throw new Error(`unknown category ${name}: ${value.categoryId}`);
 }
-const out = `// 由 tools/build-seed.mjs 生成：内置说明只是初始值，运行时以 SkillRegistry 和用户覆盖为准。\nexport const DEFAULT_CATEGORIES = ${JSON.stringify(categories, null, 2)};\n\nexport const SEED_META = ${JSON.stringify(meta, null, 2)};\n`;
-fs.writeFileSync(path.join(root, "lib", "seed.js"), out, "utf8");
-const clientPath = path.join(root, "lib", "client.js");
+const out = `// 由 tools/build-seed.ts 生成，请勿手动编辑。\nimport type { SkillCategory, SkillSeed } from "./types.js";\n\nexport const DEFAULT_CATEGORIES: SkillCategory[] = ${JSON.stringify(categories, null, 2)};\n\nexport const SEED_META: Record<string, SkillSeed> = ${JSON.stringify(meta, null, 2)};\n`;
+fs.writeFileSync(path.join(root, "src", "seed.ts"), out, "utf8");
+const clientPath = path.join(root, "src", "client.ts");
 const clientSource = fs.readFileSync(clientPath, "utf8");
 const marker = /    \/\/ BEGIN PROMPT EXAMPLES[^\n]*\n[\s\S]*?    \/\/ END PROMPT EXAMPLES/;
 if (!marker.test(clientSource)) throw new Error("client prompt-example markers missing");
 const inline = JSON.stringify(promptExamples, null, 2).split("\n").map(line => `    ${line}`).join("\n");
 const block = [
   "    // BEGIN PROMPT EXAMPLES (generated from tools/prompt-examples.json)",
-  `    const DEFAULT_PROMPT_EXAMPLES = ${inline};`,
+  `    const DEFAULT_PROMPT_EXAMPLES: Record<string, string> = ${inline};`,
   "    // END PROMPT EXAMPLES",
 ].join("\n");
 fs.writeFileSync(clientPath, clientSource.replace(marker, () => block), "utf8");

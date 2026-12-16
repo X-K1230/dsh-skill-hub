@@ -1,6 +1,6 @@
 {
   "name": "dsh-skill-hub",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "Skills Hub for DeepSeek Harness: browse loaded skills by scenario, filter by tag, insert commands into the composer, and curate descriptions in a management view.",
   "license": "MIT",
   "author": "X-K1230",
@@ -12,26 +12,60 @@
   "bugs": {
     "url": "https://github.com/X-K1230/dsh-skill-hub/issues"
   },
-  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "skills"],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "skills"
+  ],
   "private": true,
   "type": "module",
-  "main": "lib/index.js",
+  "main": "dist/index.js",
   "exports": {
-    ".": "./lib/index.js",
-    "./client": "./lib/client.js",
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["lib", "locale", "icon.svg", "cordis.patch.yml", "README.md"],
+  "files": [
+    "dist",
+    "src",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node tools/client-smoke.ts && node tools/smoke.ts",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-runtime", "@deepseek-ai/dsh-client-ui-slots"]
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
     },
-    "engines": { "dsh": ">=0.2.0-rc.2" }
+    "engines": {
+      "dsh": ">=0.2.0-rc.2"
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
   }
 }
