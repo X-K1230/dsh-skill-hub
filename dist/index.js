@@ -5,12 +5,10 @@ import { DEFAULT_CATEGORIES, SEED_META } from "./seed.js";
 export const name = "dsh-skill-hub";
 export const inject = ["webServer", "skills"];
 const BASE = "/_dsh/dsh-skill-hub";
-const STORE_VERSION = 1;
-const TEXT_FIELDS = ["title", "summary", "scenario"];
-const TEXT_LIMITS = { title: 80, summary: 600, scenario: 500 };
-const TEXT_LABELS = { title: "显示名称", summary: "用途说明", scenario: "最佳场景与提示词例子" };
-const CATEGORY_ICONS = new Set(["compass", "code", "shield", "message", "layers", "palette", "play", "file", "sparkles", "plug", "box", "book", "star", "terminal", "heart"]);
+const STORE_VERSION = 2;
 const FALLBACK_CATEGORY = "other";
+const LEGACY_OTHER_DESCRIPTION = "尚未归类的技能，可在管理页为它们指定更合适的场景。";
+const POST_ROUTES = ["/skill/update", "/skill/reorder", "/usage/bump"];
 function isRecord(value) {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -31,6 +29,7 @@ function freshState() {
         categories: DEFAULT_CATEGORIES.map(c => ({ ...c })),
         overrides: {},
         usage: {},
+        order: [],
     };
 }
 function normalizeState(value) {
@@ -44,6 +43,11 @@ function normalizeState(value) {
             icon: typeof c.icon === "string" ? c.icon : "layers",
         }))
         : freshState().categories;
+    for (const category of categories) {
+        if (category.id === FALLBACK_CATEGORY && category.description === LEGACY_OTHER_DESCRIPTION) {
+            category.description = "尚未归类的技能，可在卡片上选择更合适的分类。";
+        }
+    }
     if (!categories.some(c => c.id === FALLBACK_CATEGORY)) {
         const fallback = DEFAULT_CATEGORIES.find(c => c.id === FALLBACK_CATEGORY);
         if (fallback)
@@ -52,10 +56,20 @@ function normalizeState(value) {
     const overrides = {};
     if (isRecord(value.overrides)) {
         for (const [skillName, patch] of Object.entries(value.overrides)) {
-            if (isRecord(patch))
-                overrides[skillName] = patch;
+            if (!isRecord(patch))
+                continue;
+            const clean = {};
+            if (typeof patch.categoryId === "string" && patch.categoryId)
+                clean.categoryId = patch.categoryId;
+            if (patch.hidden === true)
+                clean.hidden = true;
+            if (Object.keys(clean).length)
+                overrides[skillName] = clean;
         }
     }
+    const order = Array.isArray(value.order)
+        ? Array.from(new Set(value.order.filter((item) => typeof item === "string" && Boolean(item.trim())).map(item => item.trim()))).slice(0, 10000)
+        : [];
     const usage = {};
     if (isRecord(value.usage)) {
         for (const [skillName, entry] of Object.entries(value.usage)) {
@@ -63,7 +77,7 @@ function normalizeState(value) {
                 usage[skillName] = entry;
         }
     }
-    return { version: STORE_VERSION, categories, overrides, usage };
+    return { version: STORE_VERSION, categories, overrides, usage, order };
 }
 function isLoopback(req) {
     try {
@@ -116,26 +130,6 @@ async function readBody(req, maxBytes = 64 * 1024) {
     catch {
         throw new HubError(400, "请求内容不是有效的 JSON 对象");
     }
-}
-function requiredText(value, label, max) {
-    if (typeof value !== "string")
-        throw new HubError(400, `${label}必须是文本`);
-    const result = value.trim();
-    if (!result)
-        throw new HubError(400, `${label}不能为空`);
-    if (result.length > max)
-        throw new HubError(400, `${label}不能超过 ${max} 个字符`);
-    return result;
-}
-function optionalText(value, label, max) {
-    if (value === undefined || value === null)
-        return undefined;
-    if (typeof value !== "string")
-        throw new HubError(400, `${label}必须是文本`);
-    const result = value.trim();
-    if (result.length > max)
-        throw new HubError(400, `${label}不能超过 ${max} 个字符`);
-    return result;
 }
 function createStore() {
     let loaded;
@@ -193,11 +187,6 @@ function createStore() {
     }
     return { read, mutate };
 }
-function effectiveCategory(id, state) {
-    if (typeof id === "string" && state.categories.some(c => c.id === id))
-        return id;
-    return FALLBACK_CATEGORY;
-}
 function makeCatalog(state, live) {
     const categoryIds = new Set(state.categories.map(c => c.id));
     const skills = [];
@@ -205,12 +194,10 @@ function makeCatalog(state, live) {
         if (!isRecord(candidate) || typeof candidate.name !== "string" || !candidate.name.trim())
             continue;
         const raw = candidate;
-        const name = raw.name.trim();
+        const name = String(raw.name).trim();
         const seed = SEED_META[name];
-        const override = isRecord(state.overrides[name]) ? state.overrides[name] : {};
-        const title = typeof override.title === "string" && override.title ? override.title : (seed?.title || name);
-        const originalSummary = typeof raw.description === "string" ? raw.description.trim() : "";
-        const rawWhen = typeof raw.whenToUse === "string" ? raw.whenToUse.trim() : "";
+        const override = state.overrides[name] ?? {};
+        const rawDescription = typeof raw.description === "string" ? raw.description.trim() : "";
         const seedCategory = seed && categoryIds.has(seed.categoryId) ? seed.categoryId : FALLBACK_CATEGORY;
         const categoryId = typeof override.categoryId === "string" && categoryIds.has(override.categoryId) ? override.categoryId : seedCategory;
         const usage = state.usage[name] ?? {};
@@ -218,32 +205,38 @@ function makeCatalog(state, live) {
         const count = typeof usage.count === "number" && Number.isFinite(usage.count) ? usage.count : 0;
         skills.push({
             name,
-            title,
+            title: seed?.title || name,
             command: `/${name}`,
-            summary: typeof override.summary === "string" && override.summary ? override.summary : (seed?.summary || originalSummary || "暂无说明，可在管理页补充。"),
-            scenario: typeof override.scenario === "string" && override.scenario ? override.scenario : (seed?.scenario || rawWhen || "当任务需要这项能力时调用。"),
-            categoryId,
-            hidden: override.hidden === true,
             kind: name.startsWith("td-") ? "poteto" : seed ? "builtin" : "installed",
             source: typeof raw.source === "string" ? raw.source : (typeof raw.provider === "string" ? raw.provider : ""),
-            originalSummary,
+            summary: rawDescription || seed?.summary || "暂无可用说明。",
+            example: seed?.example || "",
+            categoryId,
+            hidden: override.hidden === true,
             userInvocable: invocation.userInvocable !== false,
             modelInvocable: invocation.modelInvocable !== false,
             usageCount: count,
             lastUsedAt: typeof usage.lastUsedAt === "string" ? usage.lastUsedAt : null,
-            customized: Object.keys(override).some(key => TEXT_FIELDS.includes(key) || key === "categoryId" || key === "hidden"),
-            defaults: {
-                title: seed?.title || name,
-                summary: seed?.summary || originalSummary || "暂无说明，可在管理页补充。",
-                scenario: seed?.scenario || rawWhen || "当任务需要这项能力时调用。",
-                categoryId: seedCategory,
-                hidden: false,
-            },
-            hasSeed: Boolean(seed),
+            customized: Object.keys(override).length > 0,
         });
     }
-    const order = new Map(state.categories.map((c, index) => [c.id, index]));
-    skills.sort((a, b) => ((order.get(a.categoryId) ?? 999) - (order.get(b.categoryId) ?? 999)) || a.title.localeCompare(b.title, "zh-CN") || a.name.localeCompare(b.name));
+    const categoryRank = new Map(state.categories.map((c, index) => [c.id, index]));
+    const baseOrder = (a, b) => ((categoryRank.get(a.categoryId) ?? 999) - (categoryRank.get(b.categoryId) ?? 999))
+        || (b.usageCount - a.usageCount)
+        || a.title.localeCompare(b.title, "zh-CN")
+        || a.name.localeCompare(b.name);
+    const itemRank = new Map(state.order.map((item, index) => [item, index]));
+    skills.sort((a, b) => {
+        const left = itemRank.get(a.name);
+        const right = itemRank.get(b.name);
+        if (left !== undefined && right !== undefined)
+            return left - right;
+        if (left !== undefined)
+            return -1;
+        if (right !== undefined)
+            return 1;
+        return baseOrder(a, b);
+    });
     const categories = state.categories.map(c => ({
         ...c,
         builtin: DEFAULT_CATEGORIES.some(d => d.id === c.id),
@@ -262,34 +255,37 @@ function makeCatalog(state, live) {
         },
     };
 }
+function materializeOrder(state, live) {
+    const current = makeCatalog(state, live).skills.map(skill => skill.name);
+    const known = new Set(current);
+    return [...current, ...state.order.filter(name => !known.has(name))];
+}
+function skillName(value) {
+    if (typeof value !== "string" || !value.trim() || value.length > 200)
+        throw new HubError(400, "缺少有效的技能名称");
+    return value.trim();
+}
 function validatePatch(patch) {
     if (!isRecord(patch))
         throw new HubError(400, "缺少要修改的字段");
     const clean = {};
     for (const [key, value] of Object.entries(patch)) {
-        switch (key) {
-            case "hidden":
-                if (typeof value !== "boolean")
-                    throw new HubError(400, "显示状态必须是布尔值");
-                clean.hidden = value;
-                break;
-            case "categoryId":
-                if (typeof value !== "string")
-                    throw new HubError(400, "分类编号必须是文本");
-                clean.categoryId = value.trim();
-                break;
-            case "title":
-            case "summary":
-            case "scenario": {
-                const text = optionalText(value, TEXT_LABELS[key], TEXT_LIMITS[key]);
-                if (text !== undefined)
-                    clean[key] = text;
-                break;
-            }
-            default:
-                throw new HubError(400, `不支持修改字段 ${key}`);
+        if (key === "hidden") {
+            if (typeof value !== "boolean")
+                throw new HubError(400, "显示状态必须是布尔值");
+            clean.hidden = value;
+        }
+        else if (key === "categoryId") {
+            if (typeof value !== "string" || !value.trim() || value.trim().length > 100)
+                throw new HubError(400, "缺少有效的分类编号");
+            clean.categoryId = value.trim();
+        }
+        else {
+            throw new HubError(400, `不支持修改字段 ${key}`);
         }
     }
+    if (!Object.keys(clean).length)
+        throw new HubError(400, "没有可保存的修改");
     return clean;
 }
 async function handle(req, res, ctx, store) {
@@ -313,144 +309,87 @@ async function handle(req, res, ctx, store) {
             return;
         }
         if (method !== "POST") {
-            if (["/catalog", "/skill/update", "/usage/bump", "/category/upsert", "/category/delete", "/category/reorder", "/skill/reset"].includes(sub)) {
+            if (sub === "/catalog" || POST_ROUTES.includes(sub)) {
                 fail(405, "请使用正确的请求方法");
                 return;
             }
             fail(404, "未知的技能中心接口");
             return;
         }
+        if (sub === "/catalog") {
+            fail(405, "请使用正确的请求方法");
+            return;
+        }
         const body = await readBody(req);
         if (sub === "/skill/update") {
-            if (typeof body.name !== "string" || !body.name.trim() || body.name.length > 200)
-                throw new HubError(400, "缺少有效的技能名称");
-            const skillName = body.name.trim();
+            const target = skillName(body.name);
             const patch = validatePatch(body.patch);
-            const result = await store.mutate(state => {
-                const stored = state.overrides[skillName];
-                const current = isRecord(stored) ? { ...stored } : {};
-                if ("hidden" in patch) {
-                    if (patch.hidden)
-                        current.hidden = true;
-                    else
-                        delete current.hidden;
+            const result = await store.mutate(async (state) => {
+                const live = await ctx.skills.list({});
+                const list = Array.isArray(live) ? live : [];
+                const catalog = makeCatalog(state, list);
+                const skill = catalog.skills.find(item => item.name === target);
+                if (!skill)
+                    throw new HubError(404, "这个技能已不在当前目录中，请刷新后重试");
+                if (patch.categoryId !== undefined && !state.categories.some(c => c.id === patch.categoryId))
+                    throw new HubError(400, "选择的分类已不存在，请刷新后重试");
+                let nextOrder;
+                if (patch.categoryId !== undefined && patch.categoryId !== skill.categoryId) {
+                    const ordered = materializeOrder(state, list).filter(item => item !== target);
+                    const inTarget = new Set(catalog.skills.filter(item => item.categoryId === patch.categoryId && item.name !== target).map(item => item.name));
+                    let last = -1;
+                    for (let index = 0; index < ordered.length; index++)
+                        if (inTarget.has(ordered[index]))
+                            last = index;
+                    ordered.splice(last + 1, 0, target);
+                    nextOrder = ordered;
                 }
-                if (patch.categoryId !== undefined) {
-                    if (!state.categories.some(c => c.id === patch.categoryId))
-                        throw new HubError(400, "选择的分类已不存在，请刷新后重试");
-                    if (patch.categoryId === "")
-                        delete current.categoryId;
-                    else
-                        current.categoryId = patch.categoryId;
-                }
-                for (const key of TEXT_FIELDS) {
-                    const value = patch[key];
-                    if (value === undefined)
-                        continue;
-                    if (value === "")
-                        delete current[key];
-                    else
-                        current[key] = value;
-                }
+                const current = { ...state.overrides[target] };
+                if (patch.hidden === true)
+                    current.hidden = true;
+                else if (patch.hidden === false)
+                    delete current.hidden;
+                if (patch.categoryId !== undefined)
+                    current.categoryId = patch.categoryId;
                 if (Object.keys(current).length)
-                    state.overrides[skillName] = current;
+                    state.overrides[target] = current;
                 else
-                    delete state.overrides[skillName];
+                    delete state.overrides[target];
+                if (nextOrder)
+                    state.order = nextOrder;
                 return { saved: true };
             });
             ok(res, result);
             return;
         }
-        if (sub === "/skill/reset") {
-            if (typeof body.name !== "string" || !body.name.trim())
-                throw new HubError(400, "缺少有效的技能名称");
-            const skillName = body.name.trim();
-            await store.mutate(state => { delete state.overrides[skillName]; });
-            ok(res, { reset: true });
+        if (sub === "/skill/reorder") {
+            const target = skillName(body.name);
+            const neighbor = skillName(body.target);
+            if (target === neighbor)
+                throw new HubError(400, "不能和自己交换顺序");
+            const result = await store.mutate(async (state) => {
+                const live = await ctx.skills.list({});
+                const list = Array.isArray(live) ? live : [];
+                const names = makeCatalog(state, list).skills.map(skill => skill.name);
+                const index = names.indexOf(target);
+                const neighborIndex = names.indexOf(neighbor);
+                if (index === -1 || neighborIndex === -1)
+                    throw new HubError(404, "要调整的技能已不在当前目录中，请刷新后重试");
+                const ordered = materializeOrder(state, list);
+                [ordered[index], ordered[neighborIndex]] = [ordered[neighborIndex], ordered[index]];
+                state.order = ordered;
+                return { moved: target, with: neighbor };
+            });
+            ok(res, result);
             return;
         }
         if (sub === "/usage/bump") {
-            if (typeof body.name !== "string" || !body.name.trim() || body.name.length > 200)
-                throw new HubError(400, "缺少有效的技能名称");
-            const skillName = body.name.trim();
+            const target = skillName(body.name);
             const result = await store.mutate(state => {
-                const previous = state.usage[skillName] ?? {};
+                const previous = state.usage[target] ?? {};
                 const next = { count: (typeof previous.count === "number" && Number.isFinite(previous.count) ? previous.count : 0) + 1, lastUsedAt: new Date().toISOString() };
-                state.usage[skillName] = next;
+                state.usage[target] = next;
                 return next;
-            });
-            ok(res, result);
-            return;
-        }
-        if (sub === "/category/upsert") {
-            const category = isRecord(body.category) ? body.category : body;
-            const result = await store.mutate(state => {
-                if (typeof category.id === "string" && category.id) {
-                    const existing = state.categories.find(c => c.id === category.id);
-                    if (!existing)
-                        throw new HubError(404, "要修改的分类不存在，请刷新后重试");
-                    const nextName = category.name === undefined ? existing.name : requiredText(category.name, "分类名称", 30);
-                    if (state.categories.some(c => c.id !== existing.id && c.name === nextName))
-                        throw new HubError(400, "已有同名分类");
-                    const nextDesc = category.description === undefined ? existing.description : optionalText(category.description, "分类说明", 160);
-                    existing.name = nextName;
-                    existing.description = nextDesc || "";
-                    if (category.icon !== undefined) {
-                        if (typeof category.icon !== "string" || !CATEGORY_ICONS.has(category.icon))
-                            throw new HubError(400, "不支持的分类图标");
-                        existing.icon = category.icon;
-                    }
-                    return existing;
-                }
-                const nextName = requiredText(category.name, "分类名称", 30);
-                if (state.categories.some(c => c.name === nextName))
-                    throw new HubError(400, "已有同名分类");
-                const description = optionalText(category.description, "分类说明", 160) || "";
-                const icon = category.icon === undefined ? "layers" : category.icon;
-                if (typeof icon !== "string" || !CATEGORY_ICONS.has(icon))
-                    throw new HubError(400, "不支持的分类图标");
-                const created = { id: `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`, name: nextName, description, icon };
-                const otherAt = state.categories.findIndex(c => c.id === FALLBACK_CATEGORY);
-                if (otherAt === -1)
-                    state.categories.push(created);
-                else
-                    state.categories.splice(otherAt, 0, created);
-                return created;
-            });
-            ok(res, result);
-            return;
-        }
-        if (sub === "/category/reorder") {
-            if (!Array.isArray(body.ids))
-                throw new HubError(400, "缺少分类顺序");
-            const requestedIds = body.ids;
-            const result = await store.mutate(state => {
-                const known = new Map(state.categories.map(c => [c.id, c]));
-                const ids = requestedIds.filter((id) => typeof id === "string" && known.has(id));
-                if (ids.length !== known.size || new Set(ids).size !== known.size)
-                    throw new HubError(400, "分类列表已变化，请刷新后重试");
-                state.categories = ids.map(id => known.get(id));
-                return { ordered: state.categories.length };
-            });
-            ok(res, result);
-            return;
-        }
-        if (sub === "/category/delete") {
-            if (typeof body.id !== "string" || !body.id)
-                throw new HubError(400, "缺少分类编号");
-            if (body.id === FALLBACK_CATEGORY)
-                throw new HubError(400, "“其他技能”是兜底分类，不能删除");
-            const categoryId = body.id;
-            const result = await store.mutate(state => {
-                const index = state.categories.findIndex(c => c.id === categoryId);
-                if (index === -1)
-                    throw new HubError(404, "要删除的分类不存在");
-                state.categories.splice(index, 1);
-                for (const override of Object.values(state.overrides)) {
-                    if (override && override.categoryId === categoryId)
-                        override.categoryId = FALLBACK_CATEGORY;
-                }
-                return { deleted: categoryId };
             });
             ok(res, result);
             return;

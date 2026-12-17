@@ -8,19 +8,14 @@ export interface SkillCategory {
 export interface SkillSeed {
   title: string;
   summary: string;
-  scenario: string;
+  example?: string;
   categoryId: string;
 }
 
 export interface SkillPatch {
-  title?: string;
-  summary?: string;
-  scenario?: string;
   categoryId?: string;
   hidden?: boolean;
 }
-
-export type TextField = "title" | "summary" | "scenario";
 
 export interface UsageEntry {
   count: number;
@@ -32,29 +27,24 @@ export interface HubState {
   categories: SkillCategory[];
   overrides: Record<string, SkillPatch>;
   usage: Record<string, UsageEntry>;
+  order: string[];
 }
 
-export interface SkillDefaults {
-  title: string;
-  summary: string;
-  scenario: string;
-  categoryId: string;
-  hidden: boolean;
-}
-
-export interface SkillView extends SkillDefaults {
-  defaults: SkillDefaults;
+export interface SkillView {
   name: string;
+  title: string;
   command: string;
   kind: "poteto" | "builtin" | "installed";
   source: string;
-  originalSummary: string;
+  summary: string;
+  example: string;
+  categoryId: string;
+  hidden: boolean;
   userInvocable: boolean;
   modelInvocable: boolean;
   usageCount: number;
   lastUsedAt: string | null;
   customized: boolean;
-  hasSeed: boolean;
 }
 
 export interface CatalogCategory extends SkillCategory {
@@ -88,10 +78,10 @@ export interface SkillTagInfo {
 }
 
 export interface HubStateView {
-  tab: "skills" | "categories";
   activeCat: string;
   activeTag: string;
   query: string;
+  showHidden: boolean;
 }
 
 export interface ComposerActions {

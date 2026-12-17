@@ -1,7 +1,7 @@
 {
   "name": "dsh-skill-hub",
-  "version": "0.2.0",
-  "description": "Skills Hub for DeepSeek Harness: browse loaded skills by scenario, filter by tag, insert commands into the composer, and curate descriptions in a management view.",
+  "version": "0.3.0",
+  "description": "Skills Hub for DeepSeek Harness: browse loaded skills by category and source, insert commands into the composer, and reorder, recategorize, or uninstall cards in place.",
   "license": "MIT",
   "author": "X-K1230",
   "repository": {

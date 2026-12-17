@@ -18,7 +18,7 @@ export const categories: SkillCategory[] = [
   { id: "office", name: "文档与办公", description: "Word、PowerPoint、Excel 等办公文件的创建、编辑、转换与校验。", icon: "file" },
   { id: "ai", name: "AI 与百炼", description: "调用阿里云百炼的模型、知识库、训练、部署、沙箱与托管 Agent。", icon: "sparkles" },
   { id: "platform", name: "DSH 与插件", description: "使用和扩展 DSH：插件安装更新、官方能力查询、页面与本地诊断。", icon: "plug" },
-  { id: "other", name: "其他技能", description: "尚未归类的技能，可在管理页为它们指定更合适的场景。", icon: "box" },
+  { id: "other", name: "其他技能", description: "尚未归类的技能，可在卡片上选择更合适的分类。", icon: "box" },
 ];
 const catIds = new Set(categories.map(c => c.id));
 const tdCat: Record<string, string> = {
@@ -55,23 +55,11 @@ for (const line of sheet.split(/\r?\n/)) {
   const [, title, description, name] = m;
   if (!name.startsWith("td-")) continue;
   let summary = description;
-  let scenario = "";
-  const timing = description.match(/^(.+?)适用时机：(.+?)。?$/);
-  if (timing) {
-    scenario = timing[2].replace(/。$/, "");
-    summary = summary.replace(/适用时机：.*$/, "").trim();
-  } else {
-    const idx = description.search(/(?:当)?用户说 /);
-    if (idx > 0) {
-      scenario = description.slice(idx).replace(/^(?:当)?用户说\s*/, "").replace(/时使用。?$/, "");
-      summary = description.slice(0, idx).replace(/[。；;]\s*$/, "");
-    }
-  }
   if (tdSummary[name]) summary = tdSummary[name];
   if (tdCategory[name] && !catIds.has(tdCategory[name])) throw new Error(`bad category for ${name}`);
   const promptExample = promptExamples[name];
   if (typeof promptExample !== "string" || !promptExample.trim()) throw new Error(`missing prompt example for ${name}`);
-  tdMeta[name] = { title, summary, scenario: `/${name}\n例：${promptExample.trim()}`, categoryId: tdCategory[name] || "workflow" };
+  tdMeta[name] = { title, summary, example: promptExample.trim(), categoryId: tdCategory[name] || "workflow" };
 }
 for (const name of Object.keys(promptExamples)) {
   if (!tdMeta[name]) throw new Error(`prompt example has no matching td skill: ${name}`);
@@ -135,25 +123,14 @@ for (const key of Object.keys(official)) {
   if (!officialCat[key]) officialCat[key] = key.startsWith("bailian-") ? "ai" : key.startsWith("hyperframes") || ["embedded-captions", "faceless-explainer", "general-video", "motion-graphics", "music-to-video", "pr-to-video", "product-launch-video", "talking-head-recut"].includes(key) ? "video" : "other";
 }
 const meta: Record<string, SkillSeed> = { ...tdMeta };
-for (const [name, [title, summary, scenario]] of Object.entries(official)) {
+for (const [name, [title, summary]] of Object.entries(official)) {
   const categoryId = officialCat[name];
   if (!categoryId) throw new Error(`missing category for ${name}`);
-  meta[name] = { title, summary, scenario, categoryId };
+  meta[name] = { title, summary, categoryId };
 }
 for (const [name, value] of Object.entries(meta)) {
   if (!catIds.has(value.categoryId)) throw new Error(`unknown category ${name}: ${value.categoryId}`);
 }
 const out = `// 由 tools/build-seed.ts 生成，请勿手动编辑。\nimport type { SkillCategory, SkillSeed } from "./types.js";\n\nexport const DEFAULT_CATEGORIES: SkillCategory[] = ${JSON.stringify(categories, null, 2)};\n\nexport const SEED_META: Record<string, SkillSeed> = ${JSON.stringify(meta, null, 2)};\n`;
 fs.writeFileSync(path.join(root, "src", "seed.ts"), out, "utf8");
-const clientPath = path.join(root, "src", "client.ts");
-const clientSource = fs.readFileSync(clientPath, "utf8");
-const marker = /    \/\/ BEGIN PROMPT EXAMPLES[^\n]*\n[\s\S]*?    \/\/ END PROMPT EXAMPLES/;
-if (!marker.test(clientSource)) throw new Error("client prompt-example markers missing");
-const inline = JSON.stringify(promptExamples, null, 2).split("\n").map(line => `    ${line}`).join("\n");
-const block = [
-  "    // BEGIN PROMPT EXAMPLES (generated from tools/prompt-examples.json)",
-  `    const DEFAULT_PROMPT_EXAMPLES: Record<string, string> = ${inline};`,
-  "    // END PROMPT EXAMPLES",
-].join("\n");
-fs.writeFileSync(clientPath, clientSource.replace(marker, () => block), "utf8");
 console.log(JSON.stringify({ td: Object.keys(tdMeta).length, examples: Object.keys(promptExamples).length, official: Object.keys(official).length, seed: Object.keys(meta).length, categories: categories.length }));

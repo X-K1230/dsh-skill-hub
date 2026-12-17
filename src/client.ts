@@ -7,17 +7,15 @@ declare global {
 }
 
 interface Toast { id: number; message: string; type: string }
-interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; manager: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number }
+interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number }
 type CommandHit = { start: number; end: number };
 type Tone = { color: string; soft: string };
 interface PanelPosition { left: number; bottom: number; width: number; height: number }
-interface SkillDraft { title: string; summary: string; scenario: string; categoryId: string; hidden: boolean }
-interface SkillCardProps { skill: SkillView; category: CatalogCategory; tone: Tone; onPick: () => void }
-interface CategoryRowProps { category: CatalogCategory; index: number; total: number; tone: Tone; busy: boolean; onMove: (delta: number) => void }
+interface SkillCardProps { skill: SkillView; category: CatalogCategory; categories: CatalogCategory[]; tone: Tone; busy: boolean; canMoveUp: boolean; canMoveDown: boolean; onPick: () => void; onMove: (direction: -1 | 1) => void; onCategory: (categoryId: string) => void; onRemove: () => void; onRestore: () => void }
 interface BrowseTag extends SkillTagInfo { count: number; total: number }
 interface SkillGroupView { category: CatalogCategory; items: SkillView[] }
 interface BrowseModel {
-  categories: CatalogCategory[]; visible: SkillView[]; needle: string; activeId: string; activeTag: string; scoped: SkillView[];
+  categories: CatalogCategory[]; visible: SkillView[]; hiddenSkills: SkillView[]; hiddenCount: number; showingRemoved: boolean; needle: string; activeId: string; activeTag: string; scoped: SkillView[];
   tags: BrowseTag[]; matches: SkillView[]; activeTagInfo: SkillTagInfo | null; filterNotes: string[]; groups: SkillGroupView[];
   activeCategory: CatalogCategory | null; activeTone: Tone; totalVisible: number;
 }
@@ -37,67 +35,6 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useLayoutEffect, useRef } = React;
     const BASE = "/_dsh/dsh-skill-hub";
-    // BEGIN PROMPT EXAMPLES (generated from tools/prompt-examples.json)
-    const DEFAULT_PROMPT_EXAMPLES: Record<string, string> =     {
-      "td-architect": "先帮我设计订单退款的类型和状态流，确认结构正确后再写代码。",
-      "td-arena": "针对缓存失效方案，给我三个独立实现，再比较选出最好的。",
-      "td-automate-me": "把我每次先看证据再改代码的偏好，沉淀成一个专属工作模式。",
-      "td-benchmark-checklist": "这个接口提速了三倍，帮我审查测量是否可靠、有没有混入缓存影响。",
-      "td-blast-radius": "我只改了两行权限判断，帮我查 diff 之外还可能影响哪些入口。",
-      "td-bro": "刚才那段关于事件循环的解释太绕了，用大白话再讲一遍。",
-      "td-correct": "我又把金额转成浮点数了，请加一道约束，让这类错误别再发生。",
-      "td-create-formal-verification": "为支付回调的幂等性建一套形式化验证，找出能重复入账的反例。",
-      "td-create-verification": "给这个待办应用建一份按真实用户路径操作的验收技能，并附上证据。",
-      "td-figure-it-out": "整个项目从 Jest 迁到 Vitest，没有现成脚本；交给你探索并逐步验证。",
-      "td-how": "登录请求从点击按钮到写进会话是怎么跑的？新加审计逻辑该放哪一层？",
-      "td-in-your-own-words": "先别动手，用你自己的话说说，我到底要解决什么问题、有哪些约束。",
-      "td-interrogate": "提交前帮我对抗审查这个并发改动，从多个视角找能复现的竞态和漏洞。",
-      "td-ketchup": "我刚回来，用大白话讲讲你改了哪些地方，还有哪些决定等我拍板。",
-      "td-ketchup-video": "把这半小时的修复进展做成带字幕的短视频，等我决定的事项列在下面。",
-      "td-maintain-formal-verification": "支付并发逻辑改过了，请检查形式化验证是否仍覆盖新代码并更新重跑。",
-      "td-maintain-verification": "功能地图过时了：请核对源码、亲自实跑每个功能，并更新验收技能。",
-      "td-mode": "按土豆姐的方法深度重构：先想清楚，少写代码，用真实运行证明有效。",
-      "td-no-comments": "清理这个模块的注释：只留真正有用的为什么，其余都删掉。",
-      "td-no-prose": "检查这份给代理看的说明，能改成类型和测试约束的规则就别写成散文。",
-      "td-principle-attack-the-premise": "这两种修法都卡在同一条校验上，先别再打补丁，怀疑一下我们共同的前提。",
-      "td-principle-boundary-discipline": "接入外部支付回调时，先划清在哪儿校验和解析，别让不可信数据进核心。",
-      "td-principle-build-the-lever": "手工核对三百个页面太慢了，先造个能批量检查的脚本当杠杆。",
-      "td-principle-encode-lessons-in-structure": "这话你第二次问了：把教训做成工具或规则并验证，别只记在文档里。",
-      "td-principle-exhaust-the-design-space": "这个全新的拖拽交互没有先例，先把小而完整的设计空间列出来逐一比较。",
-      "td-principle-experience-first": "这个功能到底要不要做？先从用户完成任务的体验出发讨论取舍。",
-      "td-principle-explain-the-number": "你报的吞吐提升是怎么测的？拆开讲讲每个数字的来源、限制和可信度。",
-      "td-principle-fix-root-causes": "数据库连接偶尔超时，别急着加重试，帮我找到真正的原因再修。",
-      "td-principle-foundational-thinking": "写同步逻辑前，先把核心数据类型、状态模型和共享方式想清楚。",
-      "td-principle-guard-the-context-window": "接下来要读几十个大日志，先规划怎么筛选和分批，别让上下文被撑爆。",
-      "td-principle-laziness-protocol": "看看这次改动能不能删掉重复代码，不要新增抽象层、包装器或配置。",
-      "td-principle-make-operations-idempotent": "设计数据迁移命令时要能在中途崩溃后安全重跑，不会重复写入。",
-      "td-principle-migrate-callers-then-delete-legacy-apis": "新接口好了以后，把全部调用方迁过去，再删掉旧接口，别留兼容壳。",
-      "td-principle-minimize-reader-load": "这段状态机太难追了，帮我重写，让新同事少在脑里记几个特例。",
-      "td-principle-model-the-domain": "订单状态和支付状态散落各处，先给领域建模，再把状态流转放进类型。",
-      "td-principle-never-block-on-the-human": "这个本地重命名可逆也在需求里，不用等我批准，先做完再告诉我。",
-      "td-principle-outcome-oriented-execution": "这次先迁移数据层再迁接口，计划已定，请一直做到全部切换完成。",
-      "td-principle-prove-it-works": "先别宣布修好了，用真实用户路径跑一遍，把能证明它生效的证据给我看。",
-      "td-principle-redesign-from-first-principles": "每次加权限都要打补丁，说明设计不对；从第一性原理重新设计权限模型。",
-      "td-principle-separate-before-serializing-shared-state": "多个任务会同时写配置，先按所有权拆开状态，再处理必须串行的部分。",
-      "td-principle-sequence-verifiable-units": "这次大清理先切成能单独验证的小步，按顺序做，每步都留下可检查的证据。",
-      "td-principle-subtract-before-you-add": "重写缓存层前先删掉废弃实现和重复逻辑，看看真正还需要新增什么。",
-      "td-principle-test-behavior-not-implementation": "这个测试绑定了内部私有方法，改成只验证用户可观察的行为。",
-      "td-principle-type-system-discipline": "用判别联合重写这个加载状态，让加载中、失败、成功不可能同时存在。",
-      "td-recall": "离开一阵子了，根据聊天和工作区现状，告诉我做到哪、接下来做什么。",
-      "td-reflect": "把这次排查的教训复盘一下，有价值的就落到现有技能或规则文件里。",
-      "td-reframe": "别再一直打补丁了，帮我们找更准确的领域术语，重新框定到底在解决什么。",
-      "td-sharpen": "把这需求磨锋利：给文档工具加多格式导出，不扩范围，说清目标和验收。",
-      "td-show-me-your-work": "这次迁移要跑很久，请每做一个决定就记下内容、原因、证据和结果。",
-      "td-statechart": "把订单取消的并发流程建成 TLA+ 模型，用 TLC 检查是否可能同时退款两次。",
-      "td-swarm": "并行调查这五个可疑模块的启动性能，收齐后去重核验，给我一份汇总。",
-      "td-tdd": "支付金额四舍五入的 bug 先写一个能稳定复现的失败测试，再最小修复。",
-      "td-teach": "带我理解这个权限缓存改动：它原来怎么跑、为什么改、现在怎么保证有效。",
-      "td-technical-writing": "按技术写作规范检查这份 README，让新用户能按步骤跑起来，术语前后一致。",
-      "td-typescript-best-practices": "审查这份 TS 接口，用 branded type 区分 userId 和 orderId，别让它们混用。",
-      "td-unslop": "把这段发布说明去掉 AI 腔：删掉套话开场、排比和总结，直接说改动。",
-      "td-why": "订单服务为什么用事务发件箱而不用直接发事件？查提交和讨论，引用作者的话。"
-    };
-    // END PROMPT EXAMPLES
 
     // ---------- 模块状态与同源桥 ----------
     const G: ClientGlobals = {
@@ -105,8 +42,7 @@ window.__ModuleLoader__.load({
       loading: false,
       error: null,
       picker: false,
-      manager: false,
-      tab: "skills",
+      showHidden: false,
       activeCat: "all",
       activeTag: "all",
       query: "",
@@ -152,24 +88,6 @@ window.__ModuleLoader__.load({
       return payload.value;
     }
 
-    function normalizeCatalog(value: Catalog | null | undefined): Catalog | null | undefined {
-      if (!value || !Array.isArray(value.skills)) return value;
-      let changed = false;
-      const skills = value.skills.map((skill): SkillView => {
-        if (!skill || typeof skill.name !== "string" || !skill.defaults) return skill;
-        const example = DEFAULT_PROMPT_EXAMPLES[skill.name];
-        if (!example) return skill;
-        const canonical = `/${skill.name}\n例：${example}`;
-        const legacyDefault = typeof skill.defaults.scenario === "string" && skill.defaults.scenario !== canonical;
-        if (!legacyDefault) return skill;
-        const scenario = skill.scenario === skill.defaults.scenario ? canonical : skill.scenario;
-        const next = { ...skill, scenario, defaults: { ...skill.defaults, scenario: canonical } };
-        changed = true;
-        return next;
-      });
-      return changed ? { ...value, skills } : value;
-    }
-
     async function reloadCatalog(options?: { force?: boolean }): Promise<Catalog | null> {
       const force = !!(options && options.force);
       if (currentLoad && !force) return currentLoad;
@@ -182,7 +100,8 @@ window.__ModuleLoader__.load({
           const query = G.cwd ? `?cwd=${encodeURIComponent(G.cwd)}` : "";
           const value = await api(`/catalog${query}`) as Catalog;
           if (seq !== loadSeq) return G.catalog;
-          G.catalog = normalizeCatalog(value) ?? null;
+          G.catalog = value;
+          if (G.showHidden && !value.skills.some((skill) => skill.hidden)) G.showHidden = false;
           G.error = null;
           G.lastLoadedAt = Date.now();
           return G.catalog;
@@ -211,7 +130,7 @@ window.__ModuleLoader__.load({
     function openPicker() {
       if (!G.catalog && !G.loading) reloadCatalog();
       G.picker = true;
-      G.manager = false;
+      G.showHidden = false;
       G.activeCat = "all";
       G.activeTag = "all";
       G.query = "";
@@ -222,21 +141,6 @@ window.__ModuleLoader__.load({
     function closePicker() {
       if (!G.picker) return;
       G.picker = false;
-      emit();
-    }
-
-    function openManager() {
-      if (!G.catalog && !G.loading) reloadCatalog();
-      G.picker = false;
-      G.manager = true;
-      G.tab = "skills";
-      G.toast = null;
-      emit();
-    }
-
-    function closeManager() {
-      G.manager = false;
-      G.toast = null;
       emit();
     }
 
@@ -314,7 +218,6 @@ window.__ModuleLoader__.load({
       const result = insertCommand(skill.name);
       if (!result.ok) { notify(result.error || "没能写入输入框，请稍后再试。", "error"); return; }
       G.picker = false;
-      G.manager = false;
       G.toast = null;
       emit();
       api("/usage/bump", { name: skill.name }).then((rawUsage) => {
@@ -452,16 +355,29 @@ window.__ModuleLoader__.load({
     const KIND_TAG_ORDER: SkillKind[] = ["poteto", "builtin", "installed"];
     function isKindTag(value: string): value is SkillKind { return value === "poteto" || value === "builtin" || value === "installed"; }
 
+    function swapItems<T>(items: readonly T[], from: number, to: number): T[] {
+      const next = [...items];
+      if (from === to || from < 0 || to < 0 || from >= next.length || to >= next.length) return next;
+      const moved = next[from]!;
+      next[from] = next[to]!;
+      next[to] = moved;
+      return next;
+    }
+
     function browseModel(catalog: Catalog | null | undefined, state: HubStateView): BrowseModel {
       const categories = catalog ? catalog.categories : [];
-      const visible = catalog ? catalog.skills.filter((skill) => !skill.hidden) : [];
+      const all = catalog ? catalog.skills : [];
+      const visible = all.filter((skill) => !skill.hidden);
+      const hiddenSkills = all.filter((skill) => skill.hidden);
+      const showingRemoved = Boolean(state.showHidden);
       const needle = String(state.query || "").trim().toLowerCase();
       const activeId = state.activeCat !== "all" && categories.some((c) => c.id === state.activeCat) ? state.activeCat : "all";
-      const activeTag: SkillKind | "all" = state.activeTag !== "all" && isKindTag(state.activeTag) ? state.activeTag : "all";
-      const scoped = visible.filter((skill) => {
+      const activeTag: SkillKind | "all" = !showingRemoved && state.activeTag !== "all" && isKindTag(state.activeTag) ? state.activeTag : "all";
+      const source = showingRemoved ? hiddenSkills : visible;
+      const scoped = source.filter((skill) => {
         if (activeId !== "all" && skill.categoryId !== activeId) return false;
         if (!needle) return true;
-        return [skill.title, skill.name, skill.summary, skill.scenario].some((text) => String(text || "").toLowerCase().includes(needle));
+        return [skill.title, skill.name, skill.summary, skill.example].some((text) => String(text || "").toLowerCase().includes(needle));
       });
       const tags = KIND_TAG_ORDER.map((id) => ({
         ...KIND_TAGS[id],
@@ -475,43 +391,38 @@ window.__ModuleLoader__.load({
       if (activeTagInfo) filterNotes.push(`标签「${activeTagInfo.label}」`);
       const groups = categories.map((category) => ({
         category,
-        items: matches.filter((skill) => skill.categoryId === category.id).sort((a, b) => (b.usageCount - a.usageCount) || String(a.title).localeCompare(String(b.title), "zh-CN")),
+        items: matches.filter((skill) => skill.categoryId === category.id),
       })).filter((group) => group.items.length > 0 && (activeId === "all" || group.category.id === activeId));
       const activeCategory = activeId === "all" ? null : categories.find((c) => c.id === activeId) ?? null;
       const activeTone = activeCategory ? toneFor(catalog, activeCategory.id) : { color: "#4F6EF7", soft: "rgba(79,110,247,.12)" };
-      return { categories, visible, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible: visible.length };
+      return { categories, visible, hiddenSkills, hiddenCount: hiddenSkills.length, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible: visible.length };
     }
 
-    function useAnchoredPosition(active: boolean): PanelPosition | null {
+    function centerPanel(viewWidth: number, viewHeight: number): PanelPosition {
+      const width = Math.max(0, Math.min(900, viewWidth - 16));
+      const height = Math.max(0, Math.min(640, viewHeight - 24));
+      return { left: (viewWidth - width) / 2, bottom: (viewHeight - height) / 2, width, height };
+    }
+
+    function useCenteredPosition(active: boolean): PanelPosition | null {
       const [pos, setPos] = useState<PanelPosition | null>(null);
       useLayoutEffect(() => {
         if (!active) { setPos(null); return undefined; }
         let frame: number | null = null;
         const compute = () => {
           try {
-            const entry = document.querySelector("[data-dsh-skill-hub-entry]");
-            if (!entry) { setPos({ left: 16, bottom: 16, width: 880, height: 620 }); return; }
-            const rect = entry.getBoundingClientRect();
-            const vw = window.innerWidth;
-            const vh = window.innerHeight;
-            const width = Math.min(900, vw - 16);
-            const height = Math.min(640, vh - 24);
-            let left = rect.left;
-            left = Math.max(8, Math.min(left, vw - width - 8));
-            let bottom = vh - rect.top + 10;
-            bottom = Math.max(8, Math.min(bottom, vh - height - 8));
-            setPos({ left, bottom, width, height });
+            const vw = document.documentElement.clientWidth || window.innerWidth;
+            const vh = document.documentElement.clientHeight || window.innerHeight;
+            setPos(centerPanel(vw, vh));
           } catch (_) {
-            setPos({ left: 16, bottom: 16, width: 880, height: 620 });
+            setPos(centerPanel(window.innerWidth, window.innerHeight));
           }
         };
         compute();
         const schedule = () => { if (frame === null) frame = requestAnimationFrame(() => { frame = null; compute(); }); };
         window.addEventListener("resize", schedule);
-        window.addEventListener("scroll", schedule, true);
         return () => {
           window.removeEventListener("resize", schedule);
-          window.removeEventListener("scroll", schedule, true);
           if (frame !== null) cancelAnimationFrame(frame);
         };
       }, [active]);
@@ -542,7 +453,9 @@ window.__ModuleLoader__.load({
         G.composerActions = props.inputActions;
       }, [props.inputActions]);
       const open = g.picker;
-      const pos = useAnchoredPosition(open);
+      const pos = useCenteredPosition(open);
+      const busyRef = useRef(false);
+      const [busy, setBusy] = useState(false);
       useEffect(() => {
         if (!open) return undefined;
         const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); closePicker(); } };
@@ -561,7 +474,29 @@ window.__ModuleLoader__.load({
       if (!open) return null;
 
       const catalog = g.catalog;
-      const { categories, visible, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible } = browseModel(catalog, g);
+      const { categories, visible, hiddenSkills, hiddenCount, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible } = browseModel(catalog, g);
+      const pageSize = showingRemoved ? hiddenCount : totalVisible;
+      const hasFilter = Boolean(needle) || activeId !== "all" || activeTag !== "all";
+      const resetFilters = () => { G.query = ""; G.activeCat = "all"; G.activeTag = "all"; emit(); };
+      const toggleRemoved = () => { G.showHidden = !G.showHidden; G.activeCat = "all"; G.activeTag = "all"; emit(); };
+
+      async function runAction(key: string, path: string, body: unknown, success?: string, after?: () => void): Promise<void> {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        setBusy(true);
+        try {
+          await api(path, body);
+          await reloadCatalog({ force: true });
+          if (after) after();
+          if (success) notify(success);
+          else emit();
+        } catch (err) {
+          notify(err instanceof Error ? err.message : String(err), "error");
+        } finally {
+          busyRef.current = false;
+          setBusy(false);
+        }
+      }
 
       const header = h("div", { className: "skh-p-head" },
         h("div", { className: "skh-brand" },
@@ -576,12 +511,10 @@ window.__ModuleLoader__.load({
             onChange: (event: any) => { G.query = (event.target as HTMLInputElement).value; emit(); },
           }),
           g.query ? h("button", { type: "button", className: "skh-search-clear", "aria-label": "清空搜索", onClick: () => { G.query = ""; emit(); } }, h(Icon, { name: "x", size: 13 })) : null),
-        h("button", { type: "button", className: "skh-btn skh-manage-entry", onClick: openManager, title: "管理技能的名称、场景分类、用途解释与显示状态" },
-          h(Icon, { name: "sliders", size: 15 }), h("span", null, "管理技能")),
         h("button", { type: "button", className: "skh-iconbtn skh-picker-close", "aria-label": "关闭技能中心", onClick: closePicker }, h(Icon, { name: "x", size: 17 })));
 
       let tagbar: any = null;
-      if (catalog) {
+      if (catalog && !g.showHidden) {
         const tagButtons: any[] = [
           h("button", {
             type: "button", className: "skh-filterchip" + (activeTag === "all" ? " is-active" : ""), "aria-pressed": activeTag === "all",
@@ -598,10 +531,7 @@ window.__ModuleLoader__.load({
           }, h("span", { className: "skh-tagdot" }), h("span", null, tag.label), h("span", { className: "skh-filterchip-count" }, tag.count)));
         }
         if (activeTag !== "all" || needle || activeId !== "all") {
-          tagButtons.push(h("button", {
-            type: "button", className: "skh-filterclear",
-            onClick: () => { G.query = ""; G.activeCat = "all"; G.activeTag = "all"; emit(); },
-          }, "清空筛选"));
+          tagButtons.push(h("button", { type: "button", className: "skh-filterclear", onClick: resetFilters }, "清空筛选"));
         }
         tagbar = h("div", { className: "skh-tagbar", role: "group", "aria-label": "按标签筛选技能" },
           h("span", { className: "skh-tagbar-label" }, "标签筛选"),
@@ -620,18 +550,23 @@ window.__ModuleLoader__.load({
           h("strong", null, "暂时读不到技能列表"),
           h("span", null, g.error),
           h("button", { type: "button", className: "skh-btn skh-btn-primary", onClick: () => reloadCatalog({ force: true }) }, h(Icon, { name: "refresh", size: 15 }), "重新加载"));
+      } else if (!catalog) {
+        body = h("div", { className: "skh-center skh-loading" }, h("div", { className: "skh-spinner" }), h("strong", null, "正在整理技能…"));
       } else {
+        const asideCategories = showingRemoved
+          ? categories.map((category) => ({ ...category, count: hiddenSkills.filter((skill) => skill.categoryId === category.id).length })).filter((category) => category.count > 0)
+          : categories.filter((category) => category.visibleCount > 0);
         const aside = h("aside", { className: "skh-p-aside" },
-          h("div", { className: "skh-side-label" }, "按使用场景浏览"),
+          h("div", { className: "skh-side-label" }, showingRemoved ? "已卸载的技能" : "按使用场景浏览"),
           h("button", {
             type: "button", className: "skh-catbtn" + (activeId === "all" ? " is-active" : ""),
             style: { "--skh-cat": "#4F6EF7", "--skh-cat-soft": "rgba(79,110,247,.12)" },
             onClick: () => { G.activeCat = "all"; emit(); },
           },
-            h("span", { className: "skh-catbtn-icon" }, h(Icon, { name: "layers", size: 16 })),
-            h("span", { className: "skh-catbtn-name" }, "全部技能"),
-            h("span", { className: "skh-catbtn-count" }, totalVisible)),
-          categories.filter((category) => category.visibleCount > 0).map((category) => {
+            h("span", { className: "skh-catbtn-icon" }, h(Icon, { name: showingRemoved ? "undo" : "layers", size: 16 })),
+            h("span", { className: "skh-catbtn-name" }, showingRemoved ? "全部已卸载" : "全部技能"),
+            h("span", { className: "skh-catbtn-count" }, pageSize)),
+          asideCategories.map((category) => {
             const tone = toneFor(catalog, category.id);
             return h("button", {
               key: category.id, type: "button", className: "skh-catbtn" + (activeId === category.id ? " is-active" : ""),
@@ -640,378 +575,136 @@ window.__ModuleLoader__.load({
             },
               h("span", { className: "skh-catbtn-icon" }, h(Icon, { name: category.icon, size: 16 })),
               h("span", { className: "skh-catbtn-name" }, category.name),
-              h("span", { className: "skh-catbtn-count" }, category.visibleCount));
+              h("span", { className: "skh-catbtn-count" }, showingRemoved ? category.count : category.visibleCount));
           }),
           h("div", { className: "skh-aside-tip" },
             h("span", { className: "skh-aside-tip-icon" }, h(Icon, { name: "mouse", size: 16 })),
             h("span", null, "点一下卡片，把 ", h("code", null, "/命令"), " 插到输入框光标处，再补上你的任务就行。")));
 
-        const mainHead = h("div", { className: "skh-main-head" },
-          activeCategory
+        const heading = showingRemoved
+          ? h("span", { className: "skh-main-titlewrap" },
+              h("span", { className: "skh-main-icon skh-main-icon-removed" }, h(Icon, { name: "undo", size: 18 })),
+              h("span", null, h("strong", null, "已卸载的技能"), h("small", null, filterNotes.length ? filterNotes.join(" · ") : "只是从这里收起，技能和文件都还在；随时可以恢复。")))
+          : activeCategory
             ? h("span", { className: "skh-main-titlewrap" },
                 h("span", { className: "skh-main-icon", style: { color: activeTone.color, background: activeTone.soft } }, h(Icon, { name: activeCategory.icon, size: 19 })),
                 h("span", null, h("strong", null, activeCategory.name), h("small", null, filterNotes.length ? filterNotes.join(" · ") : (activeCategory.description || "这个场景下的技能"))))
             : h("span", { className: "skh-main-titlewrap" },
                 h("span", { className: "skh-main-icon skh-main-icon-all" }, h(Icon, { name: "hub", size: 19 })),
-                h("span", null, h("strong", null, filterNotes.length ? `找到 ${matches.length} 个相关技能` : "全部技能，按场景排好"), h("small", null, filterNotes.length ? filterNotes.join(" · ") : "选一个最贴近眼下任务的，不用记命令名"))),
-          h("span", { className: "skh-main-meta" }, g.loading ? "正在刷新…" : `${matches.length} 个可用`));
+                h("span", null, h("strong", null, filterNotes.length ? `找到 ${matches.length} 个相关技能` : "全部技能，按场景排好"), h("small", null, filterNotes.length ? filterNotes.join(" · ") : "选一个最贴近眼下任务的，不用记命令名")));
+        const mainHead = h("div", { className: "skh-main-head" },
+          heading,
+          h("div", { className: "skh-main-actions" },
+            h("span", { className: "skh-main-meta" }, g.loading ? "正在刷新…" : showingRemoved ? `${matches.length} 个可恢复` : `${matches.length} 个可用`),
+            hiddenCount > 0 || showingRemoved
+              ? h("button", { type: "button", className: "skh-hidden-toggle" + (showingRemoved ? " is-active" : ""), "aria-pressed": showingRemoved, onClick: toggleRemoved },
+                  h(Icon, { name: showingRemoved ? "undo" : "trash", size: 13 }), showingRemoved ? "返回技能" : `已卸载 ${hiddenCount}`)
+              : null));
 
-        let content;
+        let content: any;
         if (!matches.length) {
           content = h("div", { className: "skh-center skh-empty" },
-            h("span", { className: "skh-empty-art" }, h(Icon, { name: "search", size: 28 })),
-            h("strong", null, filterNotes.length ? "没有同时符合这些条件的技能" : (activeId !== "all" ? "这个场景暂时还没有可见技能" : "没有找到匹配的技能")),
-            h("span", null, filterNotes.length ? "可以换一个标签、场景或关键词，也可以一键清空筛选重新看。" : "可以去管理页看看这个分类，或把隐藏的技能重新显示出来。"),
-            h("button", { type: "button", className: "skh-btn", onClick: () => { G.query = ""; G.activeCat = "all"; G.activeTag = "all"; emit(); } }, h(Icon, { name: "refresh", size: 15 }), "清空筛选"));
-        } else if (!catalog) {
-          content = h("div", { className: "skh-center skh-loading" }, h("div", { className: "skh-spinner" }), h("strong", null, "正在刷新技能…"));
+            h("span", { className: "skh-empty-art" }, h(Icon, { name: showingRemoved ? "undo" : "search", size: 28 })),
+            h("strong", null, showingRemoved ? "这里没有已卸载的技能" : filterNotes.length ? "没有同时符合这些条件的技能" : (activeId !== "all" ? "这个场景暂时还没有可见技能" : "没有找到匹配的技能")),
+            h("span", null, showingRemoved ? "换个关键词或分类看看；恢复后会回到对应的场景里。" : "可以换个关键词、标签或场景，或到“已卸载”里恢复技能。"),
+            hasFilter ? h("button", { type: "button", className: "skh-btn", onClick: resetFilters }, h(Icon, { name: "refresh", size: 15 }), "清空筛选") : null);
         } else {
           content = groups.map((group) => {
-            const tone = toneFor(catalog, group.category.id);
+            const groupTone = toneFor(catalog, group.category.id);
             return h("section", { key: group.category.id, className: "skh-group" },
               h("div", { className: "skh-group-head" },
-                h("span", { className: "skh-group-dot", style: { background: tone.color } }),
+                h("span", { className: "skh-group-dot", style: { background: groupTone.color } }),
                 h("strong", null, group.category.name),
                 h("span", { className: "skh-group-count" }, group.items.length),
                 group.category.description ? h("small", null, group.category.description) : null),
-              h("div", { className: "skh-cards" }, group.items.map((skill) => h(SkillCard, { key: skill.name, skill, category: group.category, tone, onPick: () => chooseSkill(skill) }))));
+              h("div", { className: "skh-cards" }, group.items.map((skill, index) => {
+                const skillTone = toneFor(catalog, skill.categoryId);
+                const label = skill.title;
+                return h(SkillCard, {
+                  key: skill.name, skill, category: group.category, categories: catalog.categories, tone: skillTone, busy,
+                  canMoveUp: index > 0, canMoveDown: index < group.items.length - 1,
+                  onPick: () => chooseSkill(skill),
+                  onMove: (direction: -1 | 1) => {
+                    const neighbor = group.items[index + direction];
+                    if (neighbor) void runAction("move:" + skill.name, "/skill/reorder", { name: skill.name, target: neighbor.name });
+                  },
+                  onCategory: (categoryId: string) => {
+                    if (categoryId === skill.categoryId) return;
+                    const target = catalog.categories.find((item) => item.id === categoryId);
+                    void runAction("category:" + skill.name, "/skill/update", { name: skill.name, patch: { categoryId } }, `已移到「${target ? target.name : categoryId}」`);
+                  },
+                  onRemove: () => {
+                    void runAction("remove:" + skill.name, "/skill/update", { name: skill.name, patch: { hidden: true } }, `已卸载「${label}」，可在“已卸载”中恢复`);
+                  },
+                  onRestore: () => {
+                    const leaving = showingRemoved && hiddenCount === 1;
+                    void runAction("restore:" + skill.name, "/skill/update", { name: skill.name, patch: { hidden: false } }, `已恢复「${label}」`, () => {
+                      if (leaving) { G.showHidden = false; G.activeCat = "all"; G.activeTag = "all"; }
+                    });
+                  },
+                });
+              })));
           });
         }
-        body = h("div", { className: "skh-p-body" }, aside, h("main", { className: "skh-p-main" }, mainHead, h("div", { className: "skh-p-scroll" }, content, h(Toast, null))));
+        body = h("div", { className: "skh-p-body" }, aside, h("main", { className: "skh-p-main" }, mainHead, h("div", { className: "skh-p-scroll" }, content)));
       }
 
       const panel = h("div", {
         className: "skh-root skh-picker", role: "dialog", "aria-label": "技能中心", "data-dsh-skill-hub-picker": "",
-        style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 16, bottom: 16, width: 880, height: 620, visibility: "hidden" },
-      }, h("Toast", null), header, tagbar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body));
+        style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 0, bottom: 0, width: 900, height: 640, visibility: "hidden" },
+      }, header, tagbar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body), h(Toast, null));
       return h(Portal, null, panel);
     }
 
-    function scenarioParts(skill: Pick<SkillView, "scenario">): { intro: string; example: string } {
-      const lines = String(skill.scenario || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-      const example = lines.slice(1).join(" ").replace(/^例[：:]\s*/, "");
-      return { intro: lines[0] || "", example };
-    }
-
     function SkillCard(props: SkillCardProps) {
-      const skill = props.skill;
-      const category = props.category;
-      const tone = props.tone;
-      const disabled = skill.userInvocable === false;
+      const { skill, category, categories, tone, busy } = props;
+      const internal = skill.userInvocable === false;
+      const disabled = internal || skill.hidden;
       const kindTag = KIND_TAGS[skill.kind] || KIND_TAGS.installed;
-      const { intro, example } = scenarioParts(skill);
-      return h("button", {
-        type: "button", className: "skh-card", disabled,
+      const example = String(skill.example || "").trim();
+      const cardLabel = `${skill.title}，${skill.command}，${skill.summary}` + (example ? `。提示词例子：${example}` : "");
+      return h("div", {
+        className: "skh-card" + (disabled ? " is-disabled" : "") + (skill.hidden ? " is-removed" : "") + (busy ? " is-busy" : ""),
         style: { "--skh-cat": tone.color, "--skh-cat-soft": tone.soft },
-        title: disabled ? "这个技能仅供代理内部调用" : `点击插入 ${skill.command}`,
-        "aria-label": `${skill.title}，${skill.command}，${String(skill.summary || "").replace(/[。！？.!?]+$/, "")}` + (example ? `。提示词例子：${example}` : ""),
-        onClick: props.onPick,
+        role: "group", "aria-label": skill.title, "data-skill": skill.name,
       },
-        h("span", { className: "skh-card-icon" }, h(Icon, { name: category.icon || "box", size: 19 })),
-        h("span", { className: "skh-card-body" },
-          h("span", { className: "skh-card-top" },
-            h("strong", { className: "skh-card-title" }, skill.title),
-            h("code", { className: "skh-card-cmd" }, skill.command),
-            h("span", { className: "skh-tag", style: { "--skh-tag-color": kindTag.color, "--skh-tag-soft": kindTag.soft } }, kindTag.label),
-            skill.usageCount > 0 ? h("span", { className: "skh-usage" }, h(Icon, { name: "clock", size: 11 }), `用过 ${skill.usageCount} 次`) : null),
-          h("span", { className: "skh-card-summary" }, skill.summary),
-          h("span", { className: "skh-card-scenario" },
-            h("span", { className: "skh-scenario-label" }, "最佳场景"),
-            h("span", { className: "skh-scenario-text" }, intro)),
-          example ? h("span", { className: "skh-card-example" },
-            h("span", { className: "skh-example-label" }, "提示词例子"),
-            h("span", { className: "skh-example-text" }, `“${example}”`)) : null),
-        h("span", { className: "skh-card-action" }, disabled ? "仅内部" : h(React.Fragment, null, h("span", null, "插入"), h(Icon, { name: "corner", size: 14 }))));
-    }
-
-    // ---------- 管理页：技能清单 ----------
-    function snapshot(skill: SkillView | null | undefined): SkillDraft {
-      return skill ? { title: skill.title, summary: skill.summary, scenario: skill.scenario, categoryId: skill.categoryId, hidden: !!skill.hidden } : { title: "", summary: "", scenario: "", categoryId: "other", hidden: false };
-    }
-
-    function SkillsAdmin(props: { catalog: Catalog }) {
-      const catalog = props.catalog;
-      const first = catalog.skills.find((skill) => !skill.hidden) || catalog.skills[0] || null;
-      const [selectedName, setSelectedName] = useState(first ? first.name : "");
-      const [listQuery, setListQuery] = useState("");
-      const [draft, setDraft] = useState(snapshot(first));
-      const [saving, setSaving] = useState(false);
-      const [confirmReset, setConfirmReset] = useState(false);
-      const sel = catalog.skills.find((skill) => skill.name === selectedName) || first;
-      const key = sel ? [sel.name, sel.title, sel.summary, sel.scenario, sel.categoryId, sel.hidden ? "1" : "0"].join("\u0001") : "";
-      useEffect(() => {
-        setDraft(snapshot(sel));
-        setConfirmReset(false);
-      }, [key]);
-
-      if (!sel) return h("div", { className: "skh-center skh-empty" }, h(Icon, { name: "box", size: 28 }), h("strong", null, "还没有发现可管理的技能"), h("span", null, "请确认 DSH 的技能目录里已经加载了技能，然后重新打开这里。"));
-
-      const needle = listQuery.trim().toLowerCase();
-      const listed = catalog.skills.filter((skill) => !needle || [skill.title, skill.name, skill.summary, skill.scenario].some((text) => String(text || "").toLowerCase().includes(needle)));
-      const dirtyKeys: string[] = [];
-      if ((draft.title || "").trim() !== sel.title) dirtyKeys.push("title");
-      if ((draft.summary || "").trim() !== sel.summary) dirtyKeys.push("summary");
-      if ((draft.scenario || "").trim() !== sel.scenario) dirtyKeys.push("scenario");
-      if (draft.categoryId !== sel.categoryId) dirtyKeys.push("categoryId");
-      if (!!draft.hidden !== !!sel.hidden) dirtyKeys.push("hidden");
-      const dirty = dirtyKeys.length > 0;
-      const selTone = toneFor(catalog, sel.categoryId);
-      const selCategory = catalog.categories.find((category) => category.id === sel.categoryId) || catalog.categories[catalog.categories.length - 1];
-
-      const change = (field: keyof SkillDraft, value: string | boolean) => setDraft((previous) => ({ ...previous, [field]: value }));
-
-      async function save() {
-        if (!dirty || saving) return;
-        const patch: Record<string, unknown> = {};
-        for (const field of ["title", "summary", "scenario"] as const) {
-          const next = String(draft[field] || "").trim();
-          if (next !== sel[field]) patch[field] = next;
-        }
-        if (draft.categoryId !== sel.categoryId) patch.categoryId = draft.categoryId;
-        if (!!draft.hidden !== !!sel.hidden) patch.hidden = !!draft.hidden;
-        setSaving(true);
-        setConfirmReset(false);
-        try {
-          await api("/skill/update", { name: sel.name, patch });
-          await reloadCatalog({ force: true });
-          notify("已保存，新的说明会立即出现在技能面板里。");
-        } catch (err) {
-          notify(err instanceof Error ? err.message : "保存失败", "error");
-        } finally {
-          setSaving(false);
-        }
-      }
-
-      async function resetSkill() {
-        if (!confirmReset) { setConfirmReset(true); return; }
-        setSaving(true);
-        try {
-          await api("/skill/reset", { name: sel.name });
-          await reloadCatalog({ force: true });
-          notify("已恢复这个技能的默认名称、说明与分类。");
-        } catch (err) {
-          notify(err instanceof Error ? err.message : "恢复失败", "error");
-        } finally {
-          setSaving(false);
-          setConfirmReset(false);
-        }
-      }
-
-      const list = h("div", { className: "skh-m-list" },
-        h("div", { className: "skh-list-head" },
-          h("label", { className: "skh-search skh-search-small" },
-            h(Icon, { name: "search", size: 15 }),
-            h("input", { type: "text", value: listQuery, placeholder: "搜索要管理的技能…", "aria-label": "搜索要管理的技能", onChange: (event: any) => setListQuery((event.target as HTMLInputElement).value) }),
-            listQuery ? h("button", { type: "button", className: "skh-search-clear", "aria-label": "清空列表搜索", onClick: () => setListQuery("") }, h(Icon, { name: "x", size: 12 })) : null),
-          h("div", { className: "skh-list-meta" }, `共 ${listed.length} 个技能` + (listed.length !== catalog.skills.length ? `（全部 ${catalog.skills.length}）` : ""))),
-        h("div", { className: "skh-listscroll" },
-          listed.length === 0 ? h("div", { className: "skh-list-empty" }, "没有匹配的技能，换个关键词试试。") : listed.map((skill) => {
-            const active = skill.name === sel.name;
-            const tone = toneFor(catalog, skill.categoryId);
-            return h("button", {
-              key: skill.name, type: "button", className: "skh-listitem" + (active ? " is-active" : ""),
-              style: { "--skh-cat": tone.color },
-              onClick: () => { setSelectedName(skill.name); setConfirmReset(false); },
-            },
-              h("span", { className: "skh-listitem-dot", style: { background: tone.color } }),
-              h("span", { className: "skh-listitem-text" }, h("strong", null, skill.title), h("code", null, skill.command)),
-              skill.customized ? h("span", { className: "skh-minidot", title: "已自定义" }) : null,
-              skill.hidden ? h("span", { className: "skh-hiddenmark", title: "已从技能面板隐藏" }, h(Icon, { name: "off", size: 14 })) : null,
-              skill.usageCount > 0 ? h("span", { className: "skh-listitem-usage", title: `已使用 ${skill.usageCount} 次` }, skill.usageCount) : null);
-          })));
-
-      const editor = h("div", { className: "skh-editor" },
-        h("div", { className: "skh-ed-head" },
-          h("span", { className: "skh-ed-icon", style: { color: selTone.color, background: selTone.soft } }, h(Icon, { name: selCategory.icon || "box", size: 23 })),
-          h("span", { className: "skh-ed-title" },
-            h("span", { className: "skh-ed-titleline" }, h("strong", null, sel.title), h("code", null, sel.command), sel.customized ? h("span", { className: "skh-badge-custom" }, "已自定义") : null),
-            h("span", { className: "skh-ed-sub" }, `${selCategory.name} · ${sel.kind === "poteto" ? "土豆工作法扩展" : sel.kind === "builtin" ? "DSH 内置说明" : "新加载的技能"}` + (sel.usageCount > 0 ? ` · 已插入 ${sel.usageCount} 次` : ""))),
-          sel.kind === "poteto" ? h("span", { className: "skh-ed-watermark" }, h(Icon, { name: "star", size: 15 }), "中文扩展") : null),
-        h("div", { className: "skh-form" },
-          h("label", { className: "skh-field" },
-            h("span", { className: "skh-field-label" }, h("strong", null, "显示名称"), h("small", null, "在列表里一眼认出的短标题，留空恢复默认")),
-            h("input", { type: "text", value: draft.title, maxLength: 80, placeholder: `默认：${sel.defaults.title}`, onChange: (event: any) => change("title", (event.target as HTMLInputElement).value) })),
-          h("div", { className: "skh-form-row" },
-            h("label", { className: "skh-field skh-field-grow" },
-              h("span", { className: "skh-field-label" }, h("strong", null, "使用场景分类"), h("small", null, "决定它出现在面板的哪个分组")),
-              h("select", { value: draft.categoryId, onChange: (event: any) => change("categoryId", (event.target as HTMLInputElement).value) }, catalog.categories.map((category) => h("option", { key: category.id, value: category.id }, `${category.name}（${category.count}）`)))),
-            h("div", { className: "skh-field skh-field-switch" },
-              h("span", { className: "skh-field-label" }, h("strong", null, "在技能面板显示"), h("small", null, draft.hidden ? "当前已隐藏，只能在这里看到" : "当前可见，会出现在浏览面板")),
-              h("button", {
-                type: "button", role: "switch", "aria-checked": draft.hidden ? "false" : "true", "aria-label": "在技能面板显示",
-                className: "skh-switch" + (draft.hidden ? "" : " is-on"),
-                onClick: () => change("hidden", !draft.hidden),
-              }, h("span", { className: "skh-switch-knob" })))),
-          h("label", { className: "skh-field" },
-            h("span", { className: "skh-field-label" }, h("strong", null, "给用户看的解释"), h("small", null, "一两句话说明它能帮你做什么，避免术语堆砌")),
-            h("textarea", { rows: 3, value: draft.summary, maxLength: 600, placeholder: `默认：${sel.defaults.summary}`, onChange: (event: any) => change("summary", (event.target as HTMLInputElement).value) })),
-          h("label", { className: "skh-field" },
-            h("span", { className: "skh-field-label" }, h("strong", null, "最佳场景与提示词例子"), h("small", null, "第一行写调用命令，换行后写用户可直接改用的提示词例子")),
-            h("textarea", { rows: 3, value: draft.scenario, maxLength: 500, placeholder: `默认：${sel.defaults.scenario}`, onChange: (event: any) => change("scenario", (event.target as HTMLInputElement).value) }))),
-        h("div", { className: "skh-ed-foot" },
-          h("div", { className: "skh-ed-foot-left" },
-            h("button", { type: "button", className: "skh-btn", disabled: !dirty || saving, onClick: () => setDraft(snapshot(sel)) }, h(Icon, { name: "undo", size: 15 }), "撤销修改"),
-            h("button", { type: "button", className: "skh-btn skh-btn-quiet" + (confirmReset ? " is-danger" : ""), disabled: (!sel.customized && !confirmReset) || saving, onClick: resetSkill }, h(Icon, { name: "reset", size: 15 }), confirmReset ? "再点一次确认恢复" : "恢复默认")),
-          h("div", { className: "skh-ed-foot-right" },
-            h("button", { type: "button", className: "skh-btn", disabled: sel.userInvocable === false, title: sel.userInvocable === false ? "仅供代理内部调用" : "保存并回到输入框使用这个技能", onClick: () => chooseSkill(sel) }, h(Icon, { name: "corner", size: 15 }), "插入到输入框"),
-            h("button", { type: "button", className: "skh-btn skh-btn-primary", disabled: !dirty || saving, onClick: save }, saving ? h("span", { className: "skh-btn-spinner" }) : h(Icon, { name: "check", size: 15, weight: 2.1 }), saving ? "正在保存…" : "保存修改"))),
-        dirty ? h("div", { className: "skh-dirtyhint" }, "有未保存的修改；保存后会立即写入技能中心，不需要重启。") : null);
-
-      return h("div", { className: "skh-m-skills" }, list, editor);
-    }
-
-    // ---------- 管理页：场景分类 ----------
-    const CATEGORY_ICON_CHOICES = ["layers", "compass", "sparkles", "code", "shield", "message", "palette", "play", "file", "book", "plug", "terminal", "heart", "star", "box"];
-
-    function CategoryRow(props: CategoryRowProps) {
-      const cat = props.category;
-      const [editName, setEditName] = useState(cat.name);
-      const [editDesc, setEditDesc] = useState(cat.description || "");
-      const [saving, setSaving] = useState(false);
-      const [confirming, setConfirming] = useState(false);
-      useEffect(() => { setEditName(cat.name); setEditDesc(cat.description || ""); }, [cat.name, cat.description]);
-      const dirty = editName.trim() !== cat.name || editDesc.trim() !== (cat.description || "");
-      const isFallback = cat.id === "other";
-      async function save() {
-        if (!editName.trim()) { notify("分类名称不能为空。", "error"); return; }
-        setSaving(true);
-        try {
-          await api("/category/upsert", { category: { id: cat.id, name: editName, description: editDesc } });
-          await reloadCatalog({ force: true });
-          notify(`已保存场景「${editName.trim()}」。`);
-        } catch (err) { notify(err instanceof Error ? err.message : "保存分类失败", "error"); } finally { setSaving(false); }
-      }
-      async function remove() {
-        if (isFallback) return;
-        if (!confirming) { setConfirming(true); return; }
-        setSaving(true);
-        try {
-          await api("/category/delete", { id: cat.id });
-          await reloadCatalog({ force: true });
-          notify(cat.count > 0 ? `已删除场景，原来的 ${cat.count} 个技能已归入「其他技能」。` : "已删除这个空场景。");
-        } catch (err) { notify(err instanceof Error ? err.message : "删除分类失败", "error"); setConfirming(false); setSaving(false); }
-      }
-      return h("div", { className: "skh-catcard" + (dirty ? " is-dirty" : ""), style: { "--skh-cat": props.tone.color, "--skh-cat-soft": props.tone.soft } },
-        h("div", { className: "skh-catcard-head" },
-          h("span", { className: "skh-catcard-icon" }, h(Icon, { name: cat.icon || "layers", size: 20 })),
-          h("span", { className: "skh-catcard-title" },
-            isFallback ? h("strong", null, editName || cat.name) : h("input", { type: "text", value: editName, maxLength: 30, "aria-label": "分类名称", placeholder: "分类名称", onChange: (event: any) => setEditName((event.target as HTMLInputElement).value) }),
-            h("small", null, `${cat.count} 个技能` + (cat.visibleCount !== cat.count ? `，其中 ${cat.visibleCount} 个可见` : isFallback ? " · 兜底分类不可删除" : ""))),
-          h("div", { className: "skh-catcard-order" },
-            h("button", { type: "button", className: "skh-iconbtn skh-iconbtn-small", title: "上移", "aria-label": "上移分类", disabled: props.index === 0 || props.busy, onClick: () => props.onMove(-1) }, h(Icon, { name: "up", size: 15 })),
-            h("button", { type: "button", className: "skh-iconbtn skh-iconbtn-small", title: "下移", "aria-label": "下移分类", disabled: props.index === props.total - 1 || props.busy, onClick: () => props.onMove(1) }, h(Icon, { name: "down", size: 15 })))),
-        h("textarea", { className: "skh-catcard-desc", rows: 2, value: editDesc, maxLength: 160, placeholder: "写一句这个场景适合处理什么…", "aria-label": "分类说明", onChange: (event: any) => setEditDesc((event.target as HTMLInputElement).value) }),
-        h("div", { className: "skh-catcard-actions" },
-          h("button", { type: "button", className: "skh-btn skh-btn-small skh-btn-quiet" + (confirming ? " is-danger" : ""), disabled: isFallback || saving || props.busy, title: isFallback ? "“其他技能”是兜底分类，不能删除" : "删除分类", onClick: remove }, h(Icon, { name: "trash", size: 14 }), confirming ? (cat.count > 0 ? `确认删除？${cat.count} 个技能移到其他` : "再点一次确认删除") : "删除"),
-          h("span", { className: "skh-flexspacer" }),
-          dirty ? h(React.Fragment, null,
-            h("button", { type: "button", className: "skh-btn skh-btn-small", disabled: saving, onClick: () => { setEditName(cat.name); setEditDesc(cat.description || ""); setConfirming(false); } }, "撤销"),
-            h("button", { type: "button", className: "skh-btn skh-btn-small skh-btn-primary", disabled: saving, onClick: save }, saving ? "保存中…" : "保存")) : h("span", { className: "skh-catcard-saved" }, h(Icon, { name: "check", size: 13 }), "已同步")));
-    }
-
-    function CategoriesAdmin(props: { catalog: Catalog }) {
-      const catalog = props.catalog;
-      const [adding, setAdding] = useState(false);
-      const [newName, setNewName] = useState("");
-      const [newDesc, setNewDesc] = useState("");
-      const [newIcon, setNewIcon] = useState("layers");
-      const [busy, setBusy] = useState(false);
-      const tone = adding ? PALETTE[catalog.categories.length % PALETTE.length] : null;
-
-      async function move(id: string, delta: number) {
-        const ids = catalog.categories.map((category) => category.id);
-        const from = ids.indexOf(id);
-        const to = from + delta;
-        if (from < 0 || to < 0 || to >= ids.length) return;
-        [ids[from], ids[to]] = [ids[to], ids[from]];
-        setBusy(true);
-        try {
-          await api("/category/reorder", { ids });
-          await reloadCatalog({ force: true });
-          notify("已调整场景的浏览顺序。");
-        } catch (err) { notify(err instanceof Error ? err.message : "调整顺序失败", "error"); } finally { setBusy(false); }
-      }
-
-      async function create() {
-        if (!newName.trim()) { notify("先给新场景起个名字。", "error"); return; }
-        setBusy(true);
-        try {
-          await api("/category/upsert", { category: { name: newName, description: newDesc, icon: newIcon } });
-          await reloadCatalog({ force: true });
-          notify(`新场景「${newName.trim()}」已创建，现在可以把技能归到这里。`);
-          setNewName(""); setNewDesc(""); setNewIcon("layers"); setAdding(false);
-        } catch (err) { notify(err instanceof Error ? err.message : "创建场景失败", "error"); } finally { setBusy(false); }
-      }
-
-      const creator = tone ? h("div", { className: "skh-newcat", style: { "--skh-cat": tone.color, "--skh-cat-soft": tone.soft } },
-        h("div", { className: "skh-newcat-head" },
-          h("span", { className: "skh-catcard-icon" }, h(Icon, { name: newIcon, size: 20 })),
-          h("strong", null, "新建使用场景"),
-          h("span", { className: "skh-flexspacer" }),
-          h("button", { type: "button", className: "skh-iconbtn skh-iconbtn-small", "aria-label": "取消新建场景", disabled: busy, onClick: () => setAdding(false) }, h(Icon, { name: "x", size: 15 }))),
-        h("div", { className: "skh-newcat-fields" },
-          h("label", { className: "skh-field skh-field-grow" }, h("span", { className: "skh-field-label" }, h("strong", null, "场景名称"), h("small", null, "最好是一个动作或时刻，而不是抽象名词")),
-            h("input", { type: "text", value: newName, maxLength: 30, autoFocus: true, placeholder: "例如：数据分析、上线前检查、客户沟通", onChange: (event: any) => setNewName((event.target as HTMLInputElement).value) })),
-          h("label", { className: "skh-field skh-field-grow" }, h("span", { className: "skh-field-label" }, h("strong", null, "一句话说明"), h("small", null, "告诉用户这个分组适合处理什么")),
-            h("input", { type: "text", value: newDesc, maxLength: 160, placeholder: "例如：读数据、找规律、做图表和交付结论。", onChange: (event: any) => setNewDesc((event.target as HTMLInputElement).value) }))),
-        h("div", { className: "skh-iconpick" }, h("span", { className: "skh-iconpick-label" }, "选个图标"),
-          CATEGORY_ICON_CHOICES.map((icon) => h("button", { key: icon, type: "button", className: "skh-iconchoice" + (newIcon === icon ? " is-active" : ""), "aria-label": `图标 ${icon}`, title: icon, onClick: () => setNewIcon(icon) }, h(Icon, { name: icon, size: 16 })))),
-        h("div", { className: "skh-newcat-foot" },
-          h("span", { className: "skh-newcat-hint" }, "新场景会出现在「其他技能」之前，可随时重命名、排序或删除。"),
-          h("button", { type: "button", className: "skh-btn", disabled: busy, onClick: () => { setAdding(false); setNewName(""); setNewDesc(""); setNewIcon("layers"); } }, "取消"),
-          h("button", { type: "button", className: "skh-btn skh-btn-primary", disabled: busy || !newName.trim(), onClick: create }, busy ? "正在创建…" : "创建场景"))) : null;
-
-      const grid = h("div", { className: "skh-cat-grid" },
-        catalog.categories.map((category, index) => h(CategoryRow, {
-          key: category.id, category, index, total: catalog.categories.length,
-          tone: PALETTE[index % PALETTE.length], busy, onMove: (delta) => move(category.id, delta),
-        })));
-      return h("div", { className: "skh-cat-admin" },
-        h("div", { className: "skh-cat-toolbar" },
-          h("span", { className: "skh-cat-toolbar-text" }, h("strong", null, "按使用场景组织技能"), h("small", null, "改名称和说明、调整顺序或删除分组都会立即生效；删除分组时，里面的技能不会丢失，会移到兜底分组。")),
-          h("button", { type: "button", className: "skh-btn skh-btn-primary", disabled: busy, onClick: () => { setAdding(true); setNewName(""); setNewDesc(""); setNewIcon("layers"); } }, h(Icon, { name: "plus", size: 15, weight: 2.1 }), "新建场景")),
-        h("div", { className: "skh-cat-scroll" }, creator, grid));
-    }
-
-    // ---------- 管理页外壳 ----------
-    function ManagerPortal() {
-      const g = useStore();
-      const open = g.manager;
-      useEffect(() => {
-        if (!open) return undefined;
-        const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); closeManager(); } };
-        document.addEventListener("keydown", onKey, true);
-        return () => document.removeEventListener("keydown", onKey, true);
-      }, [open]);
-      if (!open) return null;
-      const catalog = g.catalog;
-      const stats = catalog && catalog.stats ? catalog.stats : null;
-      const head = h("div", { className: "skh-m-head" },
-        h("span", { className: "skh-brand skh-brand-manager" },
-          h("span", { className: "skh-brandmark" }, h(Icon, { name: "hub", size: 20, weight: 2 })),
-          h("span", { className: "skh-brand-text" }, h("strong", null, "技能中心", h("span", { className: "skh-manager-pill" }, "管理")), h("small", null, "让每个技能都有清楚的名字、归处和用法"))),
-        h("div", { className: "skh-m-tabs", role: "tablist", "aria-label": "管理内容" },
-          h("button", { type: "button", role: "tab", "aria-selected": g.tab === "skills" ? "true" : "false", className: "skh-tab" + (g.tab === "skills" ? " is-active" : ""), onClick: () => { G.tab = "skills"; G.toast = null; emit(); } }, h(Icon, { name: "sliders", size: 15 }), "技能管理", stats ? h("span", null, stats.total) : null),
-          h("button", { type: "button", role: "tab", "aria-selected": g.tab === "categories" ? "true" : "false", className: "skh-tab" + (g.tab === "categories" ? " is-active" : ""), onClick: () => { G.tab = "categories"; G.toast = null; emit(); } }, h(Icon, { name: "layers", size: 15 }), "场景分类", stats ? h("span", null, stats.categories) : null)),
-        h("span", { className: "skh-flexspacer" }),
-        stats ? h("span", { className: "skh-m-stats", title: `共 ${stats.total} 个技能，其中 ${stats.visible} 个在面板可见，${stats.customized} 个已自定义` }, `${stats.visible} 个可见`, h("i", null), `${stats.categories} 个场景`) : null,
-        h("button", { type: "button", className: "skh-iconbtn", "aria-label": "关闭管理页", title: "关闭，回到对话", onClick: closeManager }, h(Icon, { name: "x", size: 18 })));
-      let body: any;
-      if (catalog) {
-        body = h("div", { className: "skh-m-body" }, g.tab === "skills" ? h(SkillsAdmin, { catalog }) : h(CategoriesAdmin, { catalog }), h(Toast, null));
-      } else if (g.error) {
-        const errorBox = h("div", { className: "skh-center skh-error" },
-          h("span", { className: "skh-error-icon" }, h(Icon, { name: "alert", size: 26 })),
-          h("strong", null, "暂时读不到技能列表"), h("span", null, g.error),
-          h("button", { type: "button", className: "skh-btn skh-btn-primary", onClick: () => reloadCatalog({ force: true }) }, h(Icon, { name: "refresh", size: 15 }), "重新加载"));
-        body = h("div", { className: "skh-m-body skh-m-loading" }, errorBox);
-      } else {
-        const loadingBox = h("div", { className: "skh-center skh-loading" }, h("div", { className: "skh-spinner" }), h("strong", null, "正在整理技能…"));
-        body = h("div", { className: "skh-m-body skh-m-loading" }, loadingBox);
-      }
-      const manager = h("div", { className: "skh-manager", role: "dialog", "aria-modal": "true", "aria-label": "技能中心管理页" }, head, body);
-      const shell = h("div", { className: "skh-root skh-manager-backdrop", onMouseDown: (event: any) => { if (event.target === event.currentTarget) closeManager(); } }, manager);
-      return h(Portal, null, shell);
+        h("button", {
+          type: "button", className: "skh-card-main", disabled,
+          title: skill.hidden ? "已卸载，可在下方恢复" : internal ? "这个技能仅供代理内部调用" : `点击插入 ${skill.command}`,
+          "aria-label": cardLabel, onClick: props.onPick,
+        },
+          h("span", { className: "skh-card-icon" }, h(Icon, { name: category.icon || "box", size: 19 })),
+          h("span", { className: "skh-card-body" },
+            h("span", { className: "skh-card-top" },
+              h("strong", { className: "skh-card-title" }, skill.title),
+              h("code", { className: "skh-card-cmd" }, skill.command),
+              h("span", { className: "skh-tag", style: { "--skh-tag-color": kindTag.color, "--skh-tag-soft": kindTag.soft } }, kindTag.label),
+              skill.usageCount > 0 ? h("span", { className: "skh-usage" }, h(Icon, { name: "clock", size: 11 }), `用过 ${skill.usageCount} 次`) : null),
+            h("span", { className: "skh-card-summary", title: skill.summary }, skill.summary),
+            example ? h("span", { className: "skh-card-example" },
+              h("span", { className: "skh-example-label" }, "提示词例子"),
+              h("span", { className: "skh-example-text" }, `“${example}”`)) : null),
+          skill.hidden ? null : h("span", { className: "skh-card-action" }, disabled ? "仅内部" : h(React.Fragment, null, h("span", null, "插入"), h(Icon, { name: "corner", size: 14 })))),
+        h("div", { className: "skh-card-manage", role: "group", "aria-label": `管理「${skill.title}」` },
+          skill.hidden
+            ? h(React.Fragment, null,
+                h("span", { className: "skh-removed-note" }, h(Icon, { name: "off", size: 14 }), "已卸载 · 技能和文件仍在"),
+                h("button", { type: "button", className: "skh-card-tool is-restore", disabled: busy, "aria-label": `恢复「${skill.title}」`, "data-skh-action": "restore", onClick: props.onRestore },
+                  h(Icon, { name: "undo", size: 14 }), "恢复显示"))
+            : h(React.Fragment, null,
+                h("label", { className: "skh-inline-field", title: `调整「${skill.title}」的分类` },
+                  h("span", null, "分类"),
+                  h("select", {
+                    className: "skh-cat-select", value: skill.categoryId, disabled: busy,
+                    "aria-label": `调整「${skill.title}」的分类`, "data-skh-action": "category",
+                    onChange: (event: any) => props.onCategory(String(event.target.value)),
+                  }, categories.map((item) => h("option", { key: item.id, value: item.id }, item.name)))),
+                h("button", { type: "button", className: "skh-card-tool", disabled: busy || !props.canMoveUp, title: props.canMoveUp ? `上移「${skill.title}」` : "已经是当前分类的第一项", "aria-label": `上移「${skill.title}」`, "data-skh-action": "up", onClick: () => props.onMove(-1) },
+                  h(Icon, { name: "up", size: 14 }), "上移"),
+                h("button", { type: "button", className: "skh-card-tool", disabled: busy || !props.canMoveDown, title: props.canMoveDown ? `下移「${skill.title}」` : "已经是当前分类的最后一项", "aria-label": `下移「${skill.title}」`, "data-skh-action": "down", onClick: () => props.onMove(1) },
+                  h(Icon, { name: "down", size: 14 }), "下移"),
+                h("button", { type: "button", className: "skh-card-tool is-danger", disabled: busy, title: "从技能中心卸载，不会删除技能文件", "aria-label": `卸载「${skill.title}」`, "data-skh-action": "remove", onClick: props.onRemove },
+                  h(Icon, { name: "trash", size: 13 }), "卸载"))));
     }
 
     // ---------- 样式 ----------
@@ -1032,13 +725,11 @@ window.__ModuleLoader__.load({
 .skh-root button{cursor:pointer}
 .skh-root button:disabled{cursor:not-allowed}
 .skh-root :focus-visible,.skh-entry:focus-visible{outline:2px solid var(--skh-accent);outline-offset:1px}
-.skh-flexspacer{flex:1 1 auto}
 .skh-entry{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 9px;border-radius:9px;color:var(--skh-text2);font:600 12.5px/1 var(--skh-font);cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s;position:relative}
 .skh-entry:hover{background:var(--skh-hover);color:var(--skh-accent)}
 .skh-entry.is-open{background:var(--skh-accent-soft);color:var(--skh-accent)}
 .skh-entry .skh-svg{color:var(--skh-accent)}
 .skh-entry-count{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:18px;padding:0 5px;border-radius:99px;background:var(--skh-accent-soft);color:var(--skh-accent);font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums}
-
 /* 浏览面板 */
 .skh-picker{position:fixed;z-index:2147483001;display:flex;flex-direction:column;overflow:hidden;background:var(--skh-bg);border:1px solid var(--skh-border);border-radius:20px;box-shadow:0 28px 70px rgba(15,23,42,.24),0 6px 20px rgba(15,23,42,.09);animation:skh-rise .17s cubic-bezier(.2,.8,.2,1);isolation:isolate}
 .skh-p-head{display:flex;align-items:center;gap:12px;padding:15px 16px 14px 18px;border-bottom:1px solid var(--skh-border);background:var(--skh-bg);flex:none}
@@ -1072,10 +763,6 @@ window.__ModuleLoader__.load({
 .skh-btn:disabled{opacity:.44}
 .skh-btn-primary{border-color:transparent;color:#fff;background:linear-gradient(135deg,#536dff,#6d55ef);box-shadow:0 4px 11px rgba(82,104,245,.24)}
 .skh-btn-primary:hover:not(:disabled){background:linear-gradient(135deg,#4763f4,#6049e5);border-color:transparent;color:#fff;box-shadow:0 5px 14px rgba(82,104,245,.3)}
-.skh-btn-quiet{border-color:transparent;background:transparent;color:var(--skh-muted)}
-.skh-btn-quiet:hover:not(:disabled){background:var(--skh-soft);border-color:transparent}
-.skh-btn-quiet.is-danger{background:rgba(217,72,95,.1);color:var(--skh-danger)}
-.skh-btn-small{height:29px;padding:0 9px;font-size:12px;border-radius:8px}
 .skh-manage-entry{padding:0 11px;flex:none}
 .skh-iconbtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:9px;border:0;background:transparent;color:var(--skh-muted);padding:0;flex:none;transition:background .15s,color .15s}
 .skh-iconbtn:hover:not(:disabled){background:var(--skh-hover);color:var(--skh-text)}
@@ -1084,7 +771,19 @@ window.__ModuleLoader__.load({
 .skh-picker-close{width:34px;height:34px}
 .skh-p-body{display:grid;grid-template-columns:206px minmax(0,1fr);flex:1;min-height:0}
 .skh-p-onlybody{display:flex;flex:1;min-height:0}
-.skh-p-onlybody>.skh-center{flex:1}
+.skh-inline-field{display:inline-flex;align-items:center;gap:5px;min-width:0;font-size:11px;font-weight:650;color:var(--skh-muted);white-space:nowrap}
+.skh-cat-select{height:26px;max-width:142px;padding:0 6px;border:1px solid var(--skh-border);border-radius:7px;background:var(--skh-bg);color:var(--skh-text2);font-size:11.5px;font-weight:600;cursor:pointer}
+.skh-cat-select:hover:not(:disabled){border-color:var(--skh-border2)}
+.skh-cat-select:disabled{opacity:.5;cursor:default}
+.skh-card-tool{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:26px;padding:0 7px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--skh-muted);font-size:11px;font-weight:600;white-space:nowrap;transition:background .15s,color .15s,border-color .15s}
+.skh-card-tool:hover:not(:disabled){background:var(--skh-hover);color:var(--skh-text)}
+.skh-card-tool:disabled{opacity:.32}
+.skh-card-tool.is-danger{color:var(--skh-danger)}
+.skh-card-tool.is-danger:hover:not(:disabled){background:rgba(217,72,95,.1);color:var(--skh-danger)}
+.skh-card-tool.is-restore{margin-left:auto;color:var(--skh-cat);border-color:var(--skh-cat);background:var(--skh-bg)}
+.skh-card-tool.is-restore:hover:not(:disabled){background:var(--skh-cat-soft);color:var(--skh-cat)}
+.skh-removed-note{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--skh-muted);white-space:nowrap}
+.skh-center{flex:1}
 .skh-p-aside{display:flex;flex-direction:column;gap:3px;padding:15px 10px 12px;background:var(--skh-soft);border-right:1px solid var(--skh-border);overflow-y:auto;min-height:0}
 .skh-side-label{font-size:10.5px;font-weight:700;letter-spacing:.1em;color:var(--skh-muted);padding:2px 9px 8px}
 .skh-catbtn{display:flex;align-items:center;gap:8px;width:100%;height:36px;padding:0 9px;border:0;border-radius:9px;background:transparent;color:var(--skh-text2);text-align:left;position:relative;transition:background .13s,color .13s;flex:none}
@@ -1106,6 +805,11 @@ window.__ModuleLoader__.load({
 .skh-main-titlewrap small{font-size:11.5px;color:var(--skh-muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skh-main-icon{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;flex:none}
 .skh-main-icon-all{color:#5268f5;background:rgba(82,104,245,.11)}
+.skh-main-actions{display:flex;align-items:center;gap:8px;flex:none}
+.skh-hidden-toggle{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;border:1px solid var(--skh-border);border-radius:8px;background:var(--skh-bg);color:var(--skh-muted);font-size:11px;font-weight:600;white-space:nowrap}
+.skh-hidden-toggle:hover,.skh-hidden-toggle.is-active{background:var(--skh-hover);color:var(--skh-accent);border-color:var(--skh-border2)}
+.skh-hidden-toggle.is-active{background:var(--skh-accent-soft);border-color:transparent}
+.skh-main-icon-removed{color:var(--skh-danger);background:rgba(217,72,95,.09)}
 .skh-main-meta{flex:none;font-size:11.5px;color:var(--skh-muted);white-space:nowrap}
 .skh-p-scroll{flex:1;min-height:0;overflow-y:auto;padding:2px 14px 18px 20px;scrollbar-gutter:stable;position:relative}
 .skh-group{margin-top:11px}
@@ -1116,10 +820,15 @@ window.__ModuleLoader__.load({
 .skh-group-count{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:18px;padding:0 5px;border-radius:99px;background:var(--skh-soft);color:var(--skh-muted);font-size:10.5px;font-weight:650;font-variant-numeric:tabular-nums}
 .skh-group-head small{margin-left:5px;min-width:0;color:var(--skh-muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skh-cards{display:flex;flex-direction:column;gap:7px}
-.skh-card{display:flex;align-items:center;gap:12px;width:100%;padding:11px 12px 11px 12px;text-align:left;border:1px solid var(--skh-border);border-radius:13px;background:var(--skh-el);color:inherit;box-shadow:0 1px 1px rgba(15,23,42,.025);transition:border-color .15s,box-shadow .15s,background .15s,transform .15s;position:relative}
-.skh-card:hover:not(:disabled){border-color:var(--skh-cat);box-shadow:0 5px 16px rgba(15,23,42,.075);background:var(--skh-bg);transform:translateY(-1px)}
-.skh-card:active:not(:disabled){transform:translateY(0);background:var(--skh-hover)}
-.skh-card:disabled{opacity:.58}
+.skh-card{display:flex;flex-direction:column;align-items:stretch;width:100%;border:1px solid var(--skh-border);border-radius:13px;background:var(--skh-el);color:inherit;box-shadow:0 1px 1px rgba(15,23,42,.025);transition:border-color .15s,box-shadow .15s,background .15s;position:relative;overflow:hidden}
+.skh-card:hover:not(.is-disabled),.skh-card:focus-within{border-color:var(--skh-cat);box-shadow:0 4px 15px rgba(15,23,42,.07)}
+.skh-card-main{display:flex;align-items:center;gap:12px;width:100%;padding:11px 12px;text-align:left;border:0;border-radius:0;background:transparent;color:inherit;transition:background .15s}
+.skh-card-main:hover:not(:disabled){background:var(--skh-bg)}
+.skh-card-main:active:not(:disabled){background:var(--skh-hover)}
+.skh-card-main:disabled{cursor:default}
+.skh-card.is-disabled .skh-card-main{opacity:.62}
+.skh-card.is-removed{box-shadow:none}
+.skh-card-main:focus-visible{outline-offset:-2px}
 .skh-card-icon{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--skh-cat-soft);color:var(--skh-cat);flex:none}
 .skh-card-body{display:flex;flex-direction:column;flex:1;min-width:0}
 .skh-card-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
@@ -1128,19 +837,15 @@ window.__ModuleLoader__.load({
 .skh-tag{font-size:10px;line-height:1.5;padding:1px 6px;border-radius:5px;color:var(--skh-tag-color,var(--skh-muted));background:var(--skh-tag-soft,var(--skh-soft));font-weight:600;white-space:nowrap}
 .skh-usage{display:inline-flex;align-items:center;gap:3px;font-size:10.5px;color:var(--skh-muted);white-space:nowrap}
 .skh-card-summary{font-size:12.5px;line-height:1.62;color:var(--skh-text2);margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.skh-card-scenario{display:flex;align-items:flex-start;gap:6px;font-size:11.5px;line-height:1.6;color:var(--skh-muted);margin-top:4px;min-width:0}
-.skh-scenario-label{flex:none;color:var(--skh-cat);font-weight:650;font-size:10.5px;line-height:1.75;padding:0 5px;border-radius:5px;background:var(--skh-cat-soft);white-space:nowrap}
-.skh-scenario-text{min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .skh-card-example{display:flex;align-items:flex-start;gap:6px;align-self:flex-start;max-width:100%;margin-top:5px;padding:4px 8px 4px 9px;border-left:3px solid var(--skh-cat);border-radius:0 7px 7px 0;background:var(--skh-cat-soft);font-size:11.5px;line-height:1.65}
 .skh-example-label{flex:none;color:var(--skh-cat);font-weight:700;font-size:10.5px;line-height:1.8;white-space:nowrap}
 .skh-example-text{min-width:0;color:var(--skh-text);overflow-wrap:anywhere;text-wrap:pretty}
 .skh-card-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-width:52px;height:28px;padding:0 8px;border-radius:8px;font-size:11.5px;font-weight:600;color:var(--skh-muted);background:var(--skh-soft);opacity:.78;transition:all .15s}
-.skh-card:hover:not(:disabled) .skh-card-action{color:#fff;background:var(--skh-cat);opacity:1}
+.skh-card:hover:not(.is-disabled) .skh-card-action,.skh-card-main:focus-visible .skh-card-action{color:#fff;background:var(--skh-cat);opacity:1}
 .skh-center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;padding:42px 24px;color:var(--skh-muted);text-align:center;font-size:12.5px}
 .skh-center strong{font-size:14px;color:var(--skh-text);font-weight:680}
 .skh-center .skh-btn{margin-top:8px}
 .skh-spinner{width:26px;height:26px;border-radius:99px;border:2.5px solid var(--skh-border);border-top-color:var(--skh-accent);animation:skh-spin .85s linear infinite;margin-bottom:3px}
-.skh-btn-spinner{width:13px;height:13px;border-radius:99px;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;display:inline-block;animation:skh-spin .75s linear infinite}
 .skh-error-icon,.skh-empty-art{display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:16px;background:var(--skh-soft);color:var(--skh-muted);margin-bottom:3px}
 .skh-error-icon{color:var(--skh-danger);background:rgba(217,72,95,.09)}
 .skh-toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:5;display:inline-flex;align-items:center;gap:7px;max-width:min(480px,calc(100% - 36px));padding:9px 14px;border-radius:11px;color:#fff;background:#24324a;box-shadow:0 8px 24px rgba(15,23,42,.24);font-size:12.5px;line-height:1.45;animation:skh-toastin .19s ease-out}
@@ -1149,125 +854,15 @@ window.__ModuleLoader__.load({
 .skh-p-onlybody{position:relative}
 .skh-picker>.skh-toast{position:absolute}
 
-/* 管理页 */
-.skh-manager-backdrop{position:fixed;inset:0;z-index:2147483002;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,23,42,.46);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);animation:skh-fade .16s ease-out}
-.skh-manager{position:relative;display:flex;flex-direction:column;width:min(1120px,100%);height:min(760px,100%);background:var(--skh-bg);border:1px solid var(--skh-border);border-radius:22px;box-shadow:0 32px 90px rgba(7,11,29,.38),0 8px 24px rgba(7,11,29,.16);overflow:hidden;animation:skh-rise .19s cubic-bezier(.2,.8,.2,1)}
-.skh-m-head{display:flex;align-items:center;gap:18px;padding:18px 20px 16px 22px;border-bottom:1px solid var(--skh-border);flex:none;min-width:0}
-.skh-brand-manager{flex:none}
-.skh-brand-manager .skh-brandmark{width:39px;height:39px;border-radius:12px}
-.skh-brand-manager .skh-brand-text strong{font-size:17px;display:flex;align-items:center;gap:7px}
-.skh-manager-pill{font-size:10px;font-weight:650;letter-spacing:.06em;padding:2px 6px;border-radius:6px;color:var(--skh-accent);background:var(--skh-accent-soft);margin-left:1px}
-.skh-m-tabs{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:11px;background:var(--skh-soft);flex:none}
-.skh-tab{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border:0;border-radius:8px;background:transparent;color:var(--skh-muted);font-size:12.5px;font-weight:600;white-space:nowrap;transition:all .15s}
-.skh-tab:hover{color:var(--skh-text)}
-.skh-tab.is-active{background:var(--skh-bg);color:var(--skh-accent);box-shadow:0 1px 3px rgba(15,23,42,.09)}
-.skh-tab>span{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:17px;padding:0 5px;border-radius:99px;background:var(--skh-hover);font-size:10px;font-weight:650;color:inherit}
-.skh-m-stats{display:inline-flex;align-items:center;gap:8px;font-size:11.5px;color:var(--skh-muted);white-space:nowrap;flex:none}
-.skh-m-stats i{width:3px;height:3px;border-radius:99px;background:var(--skh-muted);opacity:.6}
-.skh-m-body{display:flex;flex:1;min-height:0;position:relative}
-.skh-m-loading{align-items:stretch}
-.skh-m-loading>.skh-center{flex:1}
-.skh-m-skills{display:grid;grid-template-columns:320px minmax(0,1fr);flex:1;min-height:0;width:100%}
-.skh-m-list{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--skh-border);background:var(--skh-soft)}
-.skh-list-head{padding:14px 12px 9px;flex:none}
-.skh-search-small{height:35px;border-radius:10px;margin:0;background:var(--skh-bg);border:1px solid var(--skh-border)}
-.skh-search-small input{font-size:12.5px}
-.skh-list-meta{font-size:11px;color:var(--skh-muted);padding:8px 3px 0}
-.skh-listscroll{flex:1;min-height:0;overflow-y:auto;padding:4px 8px 14px}
-.skh-list-empty{font-size:12px;color:var(--skh-muted);padding:24px 12px;text-align:center}
-.skh-listitem{display:flex;align-items:center;gap:8px;width:100%;padding:8px 9px;margin:2px 0;border:1px solid transparent;border-radius:10px;background:transparent;text-align:left;color:var(--skh-text2);transition:background .13s,border-color .13s}
-.skh-listitem:hover{background:var(--skh-hover);color:var(--skh-text)}
-.skh-listitem.is-active{background:var(--skh-bg);border-color:var(--skh-border);color:var(--skh-text);box-shadow:0 1px 3px rgba(15,23,42,.055)}
-.skh-listitem-dot{width:7px;height:7px;border-radius:99px;flex:none}
-.skh-listitem-text{display:flex;flex-direction:column;flex:1;min-width:0;gap:1px}
-.skh-listitem-text strong{font-size:12.5px;font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.45}
-.skh-listitem-text code{font-family:var(--skh-mono);font-size:10.5px;color:var(--skh-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.45}
-.skh-listitem.is-active .skh-listitem-text code{color:var(--skh-accent)}
-.skh-minidot{width:5px;height:5px;border-radius:99px;background:var(--skh-accent);flex:none}
-.skh-hiddenmark{display:inline-flex;color:var(--skh-muted);flex:none}
-.skh-listitem-usage{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--skh-hover);color:var(--skh-muted);font-size:10px;font-weight:650;flex:none;font-variant-numeric:tabular-nums}
-.skh-editor{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow-y:auto;padding:22px 26px 20px;position:relative}
-.skh-ed-head{display:flex;align-items:center;gap:12px;padding-bottom:17px;border-bottom:1px solid var(--skh-border);flex:none}
-.skh-ed-icon{display:inline-flex;align-items:center;justify-content:center;width:47px;height:47px;border-radius:14px;flex:none}
-.skh-ed-title{display:flex;flex-direction:column;flex:1;min-width:0;gap:4px}
-.skh-ed-titleline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-.skh-ed-titleline strong{font-size:18px;font-weight:710;line-height:1.35;letter-spacing:.005em;color:var(--skh-text);overflow-wrap:anywhere}
-.skh-ed-titleline code{font-family:var(--skh-mono);font-size:11.5px;line-height:1.6;font-weight:600;color:var(--skh-accent);background:var(--skh-accent-soft);padding:1px 7px;border-radius:6px}
-.skh-badge-custom{font-size:10px;font-weight:650;padding:1px 6px;line-height:1.7;border-radius:5px;color:#9a6700;background:rgba(245,170,35,.15)}
-.skh-ed-sub{font-size:11.5px;color:var(--skh-muted)}
-.skh-ed-watermark{display:inline-flex;align-items:center;gap:5px;flex:none;padding:4px 8px;border-radius:7px;background:var(--skh-soft);font-size:10.5px;color:var(--skh-muted)}
-.skh-form{display:flex;flex-direction:column;gap:15px;padding-top:16px;flex:none}
-.skh-form-row{display:flex;gap:18px;align-items:flex-start}
-.skh-field{display:flex;flex-direction:column;gap:6px;min-width:0}
-.skh-field-grow{flex:1}
-.skh-field-label{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
-.skh-field-label strong{font-size:12.5px;font-weight:680;color:var(--skh-text);white-space:nowrap}
-.skh-field-label small{font-size:11px;color:var(--skh-muted);line-height:1.5}
-.skh-field input[type=text],.skh-field textarea,.skh-field select{width:100%;border:1px solid var(--skh-border);border-radius:10px;background:var(--skh-soft);color:var(--skh-text);font-size:13px;line-height:1.6;padding:9px 11px;outline:0;transition:border-color .15s,background .15s,box-shadow .15s;resize:vertical;min-height:38px}
-.skh-field input[type=text]{height:38px;padding-top:0;padding-bottom:0}
-.skh-field textarea{min-height:64px;display:block}
-.skh-field input[type=text]:hover,.skh-field textarea:hover,.skh-field select:hover{border-color:var(--skh-border2)}
-.skh-field input[type=text]:focus,.skh-field textarea:focus,.skh-field select:focus{border-color:var(--skh-accent);background:var(--skh-bg);box-shadow:0 0 0 3px var(--skh-accent-soft)}
-.skh-field input::placeholder,.skh-field textarea::placeholder{color:var(--skh-muted);opacity:.88}
-.skh-field select{appearance:auto;cursor:pointer}
-.skh-field-switch{flex:none;width:210px}
-.skh-switch{display:inline-flex;align-items:center;width:38px;height:22px;padding:2px;border-radius:99px;border:0;background:var(--skh-border2);transition:background .16s;flex:none;margin-top:2px}
-.skh-switch.is-on{background:var(--skh-accent)}
-.skh-switch-knob{display:block;width:18px;height:18px;border-radius:99px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.25);transition:transform .16s cubic-bezier(.2,.8,.2,1)}
-.skh-switch.is-on .skh-switch-knob{transform:translateX(16px)}
-.skh-ed-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:21px;padding-top:16px;border-top:1px solid var(--skh-border);flex:none}
-.skh-ed-foot-left,.skh-ed-foot-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.skh-dirtyhint{font-size:11px;color:var(--skh-muted);margin-top:12px;display:flex;align-items:center;gap:6px;flex:none}
-.skh-dirtyhint::before{content:"";width:5px;height:5px;border-radius:99px;background:#e9a91b}
-
-/* 场景分类管理 */
-.skh-cat-admin{display:flex;flex-direction:column;flex:1;min-height:0;width:100%;padding:18px 24px 0}
-.skh-cat-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 2px 14px;flex:none}
-.skh-cat-toolbar-text{display:flex;flex-direction:column;gap:3px;min-width:0}
-.skh-cat-toolbar-text strong{font-size:14px;font-weight:690;color:var(--skh-text)}
-.skh-cat-toolbar-text small{font-size:11.5px;color:var(--skh-muted);line-height:1.6}
-.skh-cat-scroll{flex:1;min-height:0;overflow-y:auto;padding:2px 3px 22px}
-.skh-cat-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin-top:4px}
-.skh-catcard{display:flex;flex-direction:column;gap:8px;padding:13px 13px 10px;border:1px solid var(--skh-border);border-radius:13px;background:var(--skh-el);transition:border-color .15s,box-shadow .15s}
-.skh-catcard:hover{border-color:var(--skh-border2);box-shadow:0 3px 12px rgba(15,23,42,.055)}
-.skh-catcard.is-dirty{border-color:var(--skh-cat)}
-.skh-catcard-head{display:flex;align-items:center;gap:9px;min-width:0}
-.skh-catcard-icon{display:inline-flex;align-items:center;justify-content:center;width:35px;height:35px;border-radius:10px;color:var(--skh-cat);background:var(--skh-cat-soft);flex:none}
-.skh-catcard-title{display:flex;flex-direction:column;flex:1;min-width:0;gap:1px}
-.skh-catcard-title input[type=text]{width:100%;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--skh-text);font-size:13px;font-weight:680;height:26px;padding:0 5px;margin-left:-5px;outline:0}
-.skh-catcard-title input[type=text]:hover{background:var(--skh-soft)}
-.skh-catcard-title input[type=text]:focus{border-color:var(--skh-accent);background:var(--skh-bg);box-shadow:0 0 0 2px var(--skh-accent-soft)}
-.skh-catcard-title strong{font-size:13px;font-weight:680;color:var(--skh-text);padding-left:0;line-height:1.45}
-.skh-catcard-title small{font-size:10.5px;color:var(--skh-muted);padding-left:0;line-height:1.45}
-.skh-catcard-order{display:flex;gap:1px;flex:none}
-.skh-catcard-desc{width:100%;border:1px solid transparent;border-radius:8px;background:var(--skh-soft);color:var(--skh-text2);font-size:12px;line-height:1.62;padding:6px 8px;outline:0;resize:vertical;min-height:48px}
-.skh-catcard-desc:focus{border-color:var(--skh-accent);background:var(--skh-bg);box-shadow:0 0 0 3px var(--skh-accent-soft)}
-.skh-catcard-desc::placeholder{color:var(--skh-muted)}
-.skh-catcard-actions{display:flex;align-items:center;gap:6px;min-height:29px}
-.skh-catcard-actions .skh-btn-small{height:27px;padding:0 7px;font-size:11px;border-radius:7px}
-.skh-catcard-saved{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--skh-muted);padding-right:2px}
-.skh-newcat{margin-bottom:12px;padding:15px 16px 13px;border:1px dashed var(--skh-cat);border-radius:14px;background:var(--skh-cat-soft)}
-.skh-newcat-head{display:flex;align-items:center;gap:9px;margin-bottom:12px}
-.skh-newcat-head strong{font-size:13.5px;font-weight:690;color:var(--skh-text)}
-.skh-newcat-fields{display:flex;gap:14px}
-.skh-newcat-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:13px}
-.skh-newcat-hint{font-size:11px;color:var(--skh-muted);margin-right:auto;line-height:1.5}
-.skh-iconpick{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:11px}
-.skh-iconpick-label{font-size:11.5px;font-weight:650;color:var(--skh-text2);margin-right:4px}
-.skh-iconchoice{display:inline-flex;align-items:center;justify-content:center;width:29px;height:29px;border-radius:8px;border:1px solid transparent;background:var(--skh-bg);color:var(--skh-muted);padding:0}
-.skh-iconchoice:hover{color:var(--skh-text);border-color:var(--skh-border2)}
-.skh-iconchoice.is-active{color:var(--skh-cat);border-color:var(--skh-cat);background:var(--skh-cat-soft);box-shadow:0 0 0 2px var(--skh-cat-soft)}
-.skh-p-scroll::-webkit-scrollbar,.skh-p-aside::-webkit-scrollbar,.skh-listscroll::-webkit-scrollbar,.skh-editor::-webkit-scrollbar,.skh-cat-scroll::-webkit-scrollbar{width:8px;height:8px}
-.skh-p-scroll::-webkit-scrollbar-thumb,.skh-p-aside::-webkit-scrollbar-thumb,.skh-listscroll::-webkit-scrollbar-thumb,.skh-editor::-webkit-scrollbar-thumb,.skh-cat-scroll::-webkit-scrollbar-thumb{background:var(--skh-border2);border-radius:99px;border:2px solid transparent;background-clip:padding-box}
-.skh-p-scroll::-webkit-scrollbar-thumb:hover,.skh-listscroll::-webkit-scrollbar-thumb:hover,.skh-editor::-webkit-scrollbar-thumb:hover,.skh-cat-scroll::-webkit-scrollbar-thumb:hover{background:var(--skh-muted);background-clip:padding-box;border:2px solid transparent}
+.skh-p-scroll::-webkit-scrollbar,.skh-p-aside::-webkit-scrollbar{width:8px;height:8px}
+.skh-p-scroll::-webkit-scrollbar-thumb,.skh-p-aside::-webkit-scrollbar-thumb{background:var(--skh-border2);border-radius:99px;border:2px solid transparent;background-clip:padding-box}
+.skh-p-scroll::-webkit-scrollbar-thumb:hover,.skh-p-aside::-webkit-scrollbar-thumb:hover{background:var(--skh-muted);background-clip:padding-box;border:2px solid transparent}
 @keyframes skh-rise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
-@keyframes skh-fade{from{opacity:0}to{opacity:1}}
 @keyframes skh-spin{to{transform:rotate(360deg)}}
 @keyframes skh-toastin{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translate(-50%,0)}}
 @media (max-width:760px){
   .skh-picker{max-width:calc(100vw - 12px)}
   .skh-brand-text small{display:none}
-  .skh-manage-entry span{display:none}
   .skh-p-body{grid-template-columns:minmax(0,1fr)}
   .skh-p-aside{display:none}
   .skh-group-head small{display:none}
@@ -1276,25 +871,17 @@ window.__ModuleLoader__.load({
   .skh-tagbar{gap:8px;padding:8px 12px}
   .skh-tagbar-label{font-size:0}
   .skh-tagbar-label::after{content:"标签";font-size:11.5px}
-  .skh-main-head{padding:12px 14px 8px}
+  .skh-main-head{align-items:flex-start;gap:8px;padding:12px 14px 8px}
+  .skh-main-titlewrap small{white-space:normal}
+  .skh-main-actions{flex-direction:column;align-items:flex-end;gap:4px}
   .skh-p-scroll{padding:2px 10px 16px 12px}
-  .skh-m-head{flex-wrap:wrap;gap:10px;padding:14px 15px}
-  .skh-m-stats{display:none}
-  .skh-m-skills{grid-template-columns:minmax(0,1fr)}
-  .skh-m-list{display:none}
-  .skh-editor{padding:18px 16px}
-  .skh-form-row{flex-direction:column}
-  .skh-field-switch{width:auto}
-  .skh-cat-grid{grid-template-columns:minmax(0,1fr)}
-  .skh-newcat-fields{flex-direction:column}
-  .skh-cat-toolbar{align-items:flex-start;flex-direction:column}
-  .skh-manager{border-radius:16px}
-  .skh-m-body{overflow-y:auto}
-  .skh-editor{overflow:visible}
+  .skh-card-manage{gap:3px;padding:6px 7px 6px 10px}
+  .skh-card-tool{padding:0 6px}
+  .skh-inline-field>span{display:none}
 }
 @media (prefers-reduced-motion:reduce){
-  .skh-picker,.skh-manager,.skh-manager-backdrop,.skh-toast{animation:none}
-  .skh-spinner,.skh-btn-spinner{animation-duration:1.8s}
+  .skh-picker,.skh-toast{animation:none}
+  .skh-spinner{animation-duration:1.8s}
 }
 `;
 
@@ -1323,12 +910,6 @@ window.__ModuleLoader__.load({
         order: 4,
         label: () => "技能中心浏览面板",
       }, PickerPortal)), "dsh-skill-hub: picker");
-      ctx.effect(() => ctx.slots.inject("shell.overlay", () => ctx.slots.register({
-        name: "shell.overlay",
-        id: "dsh-skill-hub-manager",
-        order: 210,
-        label: () => "技能中心管理页",
-      }, ManagerPortal)), "dsh-skill-hub: manager");
     }
 
     module.exports = { inject, apply };
