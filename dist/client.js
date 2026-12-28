@@ -129,7 +129,10 @@ window.__ModuleLoader__.load({
       const pattern = new RegExp(`(^|\\s)\\/${escaped}(?=\\s|$)`, "g");
       const hits = [];
       let match;
-      while ((match = pattern.exec(text)) !== null) hits.push({ start: match.index, end: pattern.lastIndex });
+      while ((match = pattern.exec(text)) !== null) {
+        const offset = match[1] ? match[1].length : 0;
+        hits.push({ start: match.index + offset, end: pattern.lastIndex });
+      }
       return hits;
     }
     function compactRepeatedCommand(draft, name) {
@@ -1020,23 +1023,27 @@ window.__ModuleLoader__.load({
 `;
     const inject = ["slots"];
     function apply(ctx) {
-      if (typeof document !== "undefined") {
-        let style = document.getElementById("dsh-skill-hub-style");
-        if (!style) {
-          style = document.createElement("style");
-          style.id = "dsh-skill-hub-style";
-          style.setAttribute("data-dsh-skill-hub", "style");
-          document.head.appendChild(style);
-        }
-        if (style.textContent !== CSS) style.textContent = CSS;
-      }
-      ctx.effect(() => ctx.slots.inject("conversation.input.left", () => ctx.slots.register({
+      ctx.effect(() => {
+        if (typeof document === "undefined") return void 0;
+        const previous = document.getElementById("dsh-skill-hub-style");
+        if (previous) previous.remove();
+        const style = document.createElement("style");
+        style.id = "dsh-skill-hub-style";
+        style.setAttribute("data-dsh-skill-hub", "style");
+        style.textContent = CSS;
+        document.head.appendChild(style);
+        return () => {
+          style.remove();
+        };
+      }, "dsh-skill-hub: styles");
+      const slotRegistry = (typeof ctx.get === "function" ? ctx.get("slots") : void 0) || ctx.slots;
+      ctx.effect(() => slotRegistry.inject("conversation.input.left", () => slotRegistry.register({
         name: "conversation.input.left",
         id: "dsh-skill-hub-entry",
         order: 9,
         label: () => "\u6280\u80FD\u4E2D\u5FC3"
       }, EntryButton)), "dsh-skill-hub: entry");
-      ctx.effect(() => ctx.slots.inject("conversation.input.overlay", () => ctx.slots.register({
+      ctx.effect(() => slotRegistry.inject("conversation.input.overlay", () => slotRegistry.register({
         name: "conversation.input.overlay",
         id: "dsh-skill-hub-picker",
         order: 4,

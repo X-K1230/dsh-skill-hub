@@ -221,6 +221,10 @@ try {
   assert.equal(r.status, 405);
   r = await third.call("POST", "/skill/update", { name: "td-why" }, { origin: "http://evil.example" });
   assert.equal(r.status, 403);
+  r = await third.call("GET", "/catalog", undefined, { origin: "dsh-app://app" });
+  assert.equal(r.status, 200, "桌面端 dsh-app:// 自定义协议 Origin 应被放行");
+  r = await third.call("POST", "/skill/update", { name: "td-why" }, { origin: "dsh-app://evil.example" });
+  assert.equal(r.status, 403, "非 app 主机的 dsh-app Origin 应被拒绝");
   r = await third.call("GET", "/catalog", undefined, { host: "evil.example" });
   assert.equal(r.status, 403);
   r = await third.call("GET", "/catalog", undefined, { "sec-fetch-site": "cross-site" });

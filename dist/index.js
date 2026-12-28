@@ -82,11 +82,11 @@ function normalizeState(value) {
 function isLoopback(req) {
     try {
         const raw = req.headers?.host;
-        const hostValue = Array.isArray(raw) ? raw[0] : raw;
+        const hostValue = (Array.isArray(raw) ? raw[0] : raw)?.trim();
         if (!hostValue)
             return false;
         const hostname = new URL(`http://${hostValue}`).hostname.toLowerCase();
-        if (!["localhost", "127.0.0.1", "[::1]"].includes(hostname))
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(hostname))
             return false;
         const siteRaw = req.headers?.["sec-fetch-site"];
         const site = Array.isArray(siteRaw) ? siteRaw[0] : siteRaw;
@@ -94,9 +94,12 @@ function isLoopback(req) {
             return false;
         const originRaw = req.headers?.origin;
         const origin = Array.isArray(originRaw) ? originRaw[0] : originRaw;
-        if (origin === undefined)
+        if (origin === undefined || origin === "null")
+            return site !== "cross-site";
+        // DSH 0.4 桌面端通过 dsh-app://app 自定义协议加载页面；非自定义协议则要求 Origin 与 Host 同源。
+        if (origin === "dsh-app://app")
             return true;
-        return new URL(origin).host.toLowerCase() === String(hostValue).trim().toLowerCase();
+        return new URL(origin).host.toLowerCase() === hostValue.toLowerCase();
     }
     catch {
         return false;
@@ -398,7 +401,13 @@ async function handle(req, res, ctx, store) {
     }
     catch (err) {
         const status = err instanceof HubError ? err.status : 500;
-        fail(status, err instanceof HubError ? err.message : "技能中心内部错误，请稍后重试");
+        if (status >= 500) {
+            try {
+                ctx.logger?.warn(`dsh-skill-hub: ${err instanceof Error ? err.message : String(err)}`);
+            }
+            catch { /* 日志失败不影响响应 */ }
+        }
+        fail(status, err instanceof HubError ? err.message : `技能中心内部错误：${err instanceof Error ? err.message : String(err)}`);
     }
 }
 export function apply(ctx) {

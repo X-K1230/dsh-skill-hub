@@ -1,6 +1,6 @@
 {
   "name": "dsh-skill-hub",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Skills Hub for DeepSeek Harness: browse loaded skills by category and source, insert commands into the composer, and reorder, recategorize, or uninstall cards in place.",
   "license": "MIT",
   "author": "X-K1230",
@@ -45,21 +45,24 @@
     "test": "node tools/client-smoke.ts && node tools/smoke.ts",
     "check": "npm run typecheck && npm run build && npm test"
   },
+  "engines": {
+    "node": ">=22.18.0",
+    "dsh": ">=0.4.0-rc.1 <0.5.0"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-slots"
       ]
-    },
-    "engines": {
-      "dsh": ">=0.2.0-rc.2"
     }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

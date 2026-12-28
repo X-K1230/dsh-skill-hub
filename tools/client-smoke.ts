@@ -258,6 +258,14 @@ G.draft = "请用 /td-architect 做设计 /td-architect 并评审";
 same(insertCommand("td-architect"), { ok: true, deduped: true });
 same(calls.at(-1), ["draft", "请用 /td-architect 做设计 并评审"]);
 
+G.draft = "开头 /td-why 中间 /td-why 结尾 /td-why";
+same(insertCommand("td-why"), { ok: true, deduped: true });
+same(calls.at(-1), ["draft", "开头 /td-why 中间 结尾 "]);
+
+G.draft = "/td-why\n请分析原因 /td-why";
+same(insertCommand("td-why"), { ok: true, deduped: true });
+same(calls.at(-1), ["draft", "/td-why\n请分析原因 "]);
+
 G.draft = "/td-architect-agent ";
 same(insertCommand("td-architect"), { ok: true });
 same(calls.at(-1), ["insert", "/td-architect ", { draftRev: 8, start: 1, end: 1 }]);
@@ -279,17 +287,20 @@ assert.equal(insertCommand("td-why").ok, false);
 
 let effects = 0;
 let disposers = 0;
-const cleanups: Array<() => void> = [];
+const cleanups: Array<(() => void) | undefined> = [];
 const registered: any[] = [];
 exported.apply({
-  slots: {
-    inject(name: string, _callback: any) { registered.push(name); return () => { disposers += 1; }; },
-    register(options: any) { assert.ok(options.id.startsWith("dsh-skill-hub-")); return () => {}; },
+  get(name: string) {
+    assert.equal(name, "slots");
+    return {
+      inject(slotName: string, _callback: any) { registered.push(slotName); return () => { disposers += 1; }; },
+      register(options: any) { assert.ok(options.id.startsWith("dsh-skill-hub-")); return () => {}; },
+    };
   },
   effect(callback: () => any) { effects += 1; const cleanup = callback(); cleanups.push(cleanup); return cleanup; },
 });
-assert.equal(effects, 2);
-for (const cleanup of cleanups) cleanup();
+assert.equal(effects, 3);
+for (const cleanup of cleanups) cleanup?.();
 assert.equal(disposers, 2);
 assert.deepEqual(registered, ["conversation.input.left", "conversation.input.overlay"]);
 console.log("CLIENT_SMOKE_OK: ordered cards, original descriptions, inline category/move/remove/restore controls, hidden view, busy and boundary states, native insertion, idempotent command merge, whole-draft fallback, two slots");
