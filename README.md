@@ -180,4 +180,10 @@ dsh-skill-hub/
 
 ## 致谢与许可
 
-本仓库代码以 MIT 许可发布，详见 [LICENSE](LICENSE)。土豆工作法与 Matt Pocock 技能的参考来源、原作者署名与许可证全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。DeepSeek Harness 的名称、内置技能与相关标识属于其各自权利人。
+本仓库代码以 MIT 许可发布，详见 [LICENSE](LICENSE)。
+
+- **土豆工作法 / pstack**：参考并改编自 [cursor/plugins 的 pstack](https://github.com/cursor/plugins/tree/main/pstack)，原作者 [Lauren Tan（poteto）](https://github.com/poteto)。
+- **Matt Pocock 技能**：标题、归纳简介、示例与分类文案参考并改编自 [Matt Pocock 的 skills 仓库](https://github.com/mattpocock/skills)（作者：[Matt Pocock](https://github.com/mattpocock)），版本 `1.3.2`（提交 `558baad362af1352fb24c7998d758ba15ed8d581`）。
+- 以上两个上游项目的完整署名与 MIT 许可证全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+DeepSeek Harness 的名称、内置技能与相关标识属于其各自权利人。
