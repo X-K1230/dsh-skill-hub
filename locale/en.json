@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Skills Hub",
-    "description": "Browse all loaded DSH skills by scenario, insert a call command with one click, and manage each skill's name, category, explanation and best-use guidance."
+    "description": "Browse loaded DSH skills by scenario, real source, and invocation policy, then insert a command with one click. Inspect a skill's file tree, edit its description, invocation switches, and instructions as structured fields, or switch to raw mode, companion files, and explicit Simplified Chinese translation."
   }
 }

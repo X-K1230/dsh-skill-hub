@@ -10,6 +10,7 @@ export interface SkillSeed {
   summary: string;
   example?: string;
   categoryId: string;
+  origin?: "poteto" | "matt";
 }
 
 export interface SkillPatch {
@@ -34,7 +35,7 @@ export interface SkillView {
   name: string;
   title: string;
   command: string;
-  kind: "poteto" | "builtin" | "installed";
+  kind: "poteto" | "matt" | "builtin" | "installed";
   source: string;
   summary: string;
   example: string;
@@ -45,6 +46,68 @@ export interface SkillView {
   usageCount: number;
   lastUsedAt: string | null;
   customized: boolean;
+  editable: boolean;
+  editBlockedReason: string | null;
+}
+
+export interface SkillFileEntry {
+  path: string;
+  type: "file" | "directory";
+  size: number;
+  editable: boolean;
+  main: boolean;
+  reason: string | null;
+}
+
+export interface SkillOtherField {
+  key: string;
+  preview: string;
+}
+
+export interface SkillEditorMeta {
+  name: string;
+  description: string;
+  whenToUse: string;
+  modelInvocable: boolean;
+  userInvocable: boolean;
+  body: string;
+  otherFields: SkillOtherField[];
+}
+
+export type SkillDraftFields = Pick<SkillEditorMeta, "description" | "whenToUse" | "modelInvocable" | "userInvocable" | "body">;
+
+export interface SkillDocument {
+  name: string;
+  title: string;
+  command: string;
+  path: string;
+  content: string;
+  revision: string;
+  size: number;
+  maxBytes: number;
+  main: boolean;
+  file: string;
+  root: string | null;
+  files: SkillFileEntry[];
+  filesTruncated: boolean;
+  metadata: SkillEditorMeta | null;
+}
+
+export interface SavedSkillDocument {
+  saved: true;
+  file?: string;
+  revision: string;
+  content: string;
+  summary?: string;
+  userInvocable?: boolean;
+  modelInvocable?: boolean;
+  metadata?: SkillEditorMeta | null;
+}
+
+export interface SkillTranslationResult {
+  text: string;
+  provider: string;
+  targetLanguage: string;
 }
 
 export interface CatalogCategory extends SkillCategory {

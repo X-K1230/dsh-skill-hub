@@ -35,18 +35,16 @@ const tdCategory: Record<string, string> = {
   "td-principle-model-the-domain": "code", "td-principle-type-system-discipline": "code", "td-principle-make-operations-idempotent": "code",
   "td-principle-separate-before-serializing-shared-state": "code",
   "td-benchmark-checklist": "verify", "td-blast-radius": "verify", "td-create-formal-verification": "verify", "td-create-verification": "verify",
-  "td-maintain-formal-verification": "verify", "td-maintain-verification": "verify", "td-statechart": "verify", "td-tdd": "verify", "td-principle-prove-it-works": "verify",
+  "td-maintain-formal-verification": "verify", "td-maintain-verification": "verify", "td-statechart": "verify", "td-principle-prove-it-works": "verify",
   "td-principle-explain-the-number": "verify", "td-principle-fix-root-causes": "verify", "td-principle-test-behavior-not-implementation": "verify",
-  "td-bro": "express", "td-how": "express", "td-why": "express", "td-teach": "express", "td-technical-writing": "express", "td-unslop": "express", "td-reframe": "express",
-  "td-recall": "context", "td-ketchup": "context", "td-ketchup-video": "context", "td-reflect": "context", "td-show-me-your-work": "context", "td-automate-me": "context",
+  "td-how": "express", "td-why": "express", "td-technical-writing": "express", "td-unslop": "express", "td-reframe": "express",
+  "td-recall": "context", "td-ketchup": "context", "td-ketchup-video": "context", "td-show-me-your-work": "context", "td-automate-me": "context",
   "td-correct": "context", "td-no-prose": "context", "td-principle-guard-the-context-window": "context", "td-principle-encode-lessons-in-structure": "context",
 };
 const tdSummary: Record<string, string> = {
   "td-mode": "先想清楚再动手，少写更稳的代码，用证据验收，并且说人话。",
-  "td-bro": "把上一条消息翻译成没有行话的大白话。",
   "td-unslop": "去掉套话开场、空洞排比、过度免责和重复总结，让文字像真人写的。",
   "td-automate-me": "把你反复表现出的工作偏好，沉淀成可长期使用的专属模式。",
-  "td-reflect": "从这次对话里提炼可复用的经验，并真正落到技能或规则上，而不只是写感想。",
 };
 const tdMeta: Record<string, SkillSeed> = {};
 for (const line of sheet.split(/\r?\n/)) {
@@ -59,13 +57,16 @@ for (const line of sheet.split(/\r?\n/)) {
   if (tdCategory[name] && !catIds.has(tdCategory[name])) throw new Error(`bad category for ${name}`);
   const promptExample = promptExamples[name];
   if (typeof promptExample !== "string" || !promptExample.trim()) throw new Error(`missing prompt example for ${name}`);
-  tdMeta[name] = { title, summary, example: promptExample.trim(), categoryId: tdCategory[name] || "workflow" };
+  tdMeta[name] = { title, summary, example: promptExample.trim(), categoryId: tdCategory[name] || "workflow", origin: "poteto" };
 }
 for (const name of Object.keys(promptExamples)) {
   if (!tdMeta[name]) throw new Error(`prompt example has no matching td skill: ${name}`);
 }
 
 const official: Record<string, [string, string, string]> = {
+  "computer-use": ["桌面电脑操作", "通过本机桌面自动化观察并操作应用窗口，支持截图、可访问性树、键鼠与剪贴板，用来操作没有 API 的图形界面。", "需要在本机桌面应用里点按、输入、截图或读取界面状态时。"],
+  "dsh-badge": ["DSH 归属徽章", "为文档、PR、MR 等产出添加官方 powered by dsh 归属徽章，也提供可复用的徽章素材与片段。", "需要给文档、PR 或 MR 加上 DSH 归属徽章时。"],
+  graphify: ["代码库知识图谱", "把代码库、文档或媒体转成可查询的知识图谱，发现关键节点、社区与文件关系；已有 graphify-out 时优先读图作答。", "想理解大型代码库架构、查询文件关系，或已经存在 graphify-out 知识图谱时。"],
   archify: ["图表与架构图", "把系统架构、工作流、时序、数据流、生命周期或类关系画成可交互的单文件 HTML，支持明暗主题、动效和 SVG/图片导出。", "需要画出经代码证据核对的架构图，或希望把复杂流程变成可探索的可视化时。"],
   "bailian-cli": ["百炼命令行中心", "阿里云百炼与 DashScope 的命令行入口，覆盖应用调用、向量、重排、模型目录、用量配额、工作空间、MCP 市场等。", "准备使用 bl 命令或管理百炼云端资源时。"],
   "bailian-docs-llm-wiki": ["百炼知识库查询", "查询百炼官方技术文档：模型规格、上下文窗口、价格、限流配额、API 参数、应用开发与多模态能力。", "需要权威的百炼模型参数、报错解释、限流或计费规则时。"],
@@ -118,19 +119,55 @@ const officialCat: Record<string, string> = {
   figma: "video", slideshow: "video", "media-use": "video", "style-sampling": "video", "reverse-any-video": "video", "remotion-to-hyperframes": "video",
   "jev-decision": "workflow",
   "diagnose-windows-sandbox-acl": "platform", "dsh-doc": "platform", "dsh-upgrade-plugin": "platform", "market-pro": "platform", "official-plugins": "platform",
+  "computer-use": "platform", "dsh-badge": "platform", graphify: "code",
 };
 for (const key of Object.keys(official)) {
   if (!officialCat[key]) officialCat[key] = key.startsWith("bailian-") ? "ai" : key.startsWith("hyperframes") || ["embedded-captions", "faceless-explainer", "general-video", "motion-graphics", "music-to-video", "pr-to-video", "product-launch-video", "talking-head-recut"].includes(key) ? "video" : "other";
 }
+// Matt Pocock《Skills For Real Engineers》1.3.2 的插件清单（engineering + productivity），排除 in-progress、frozen misc 与重复项。
+const matt: Record<string, { title: string; summary: string; example: string; categoryId: string }> = {
+  "ask-matt": { title: "该用哪个技能", summary: "Matt 工作流的入口路由器：先读对应技能原文，再按当前情境推荐主流程或旁路步骤。", example: "我想把一个模糊需求落地，该从 grill-me、to-spec 还是 wayfinder 开始？", categoryId: "workflow" },
+  "code-review": { title: "代码审查：规范与规格", summary: "从固定基线起沿双轴审查改动：一边核对仓库编码规范，一边核对是否忠实实现原始需求，由并行子代理分别给出报告。", example: "审查从 main 到当前分支的改动，分别看编码规范和是否符合原始规格。", categoryId: "verify" },
+  "codebase-design": { title: "深模块设计", summary: "用深模块、接缝、接口深度、杠杆与局部性等共享词汇设计模块，让更多行为藏在更小接口之后，更可测试也更易被代理理解。", example: "这个模块接口太浅，帮我找值得加深的接缝并比较两种设计。", categoryId: "code" },
+  "diagnosing-bugs": { title: "难 Bug 诊断循环", summary: "面向难 bug 和性能回退的分阶段诊断：先建立能变红的反馈环，再最小化、提假设、加观测、修复并补回归测试。", example: "这个偶发卡顿很难复现，按诊断循环先建立一个能稳定失败的反馈环。", categoryId: "verify" },
+  "domain-modeling": { title: "领域建模与术语表", summary: "持续打磨项目领域模型：用术语表挑战用词，用边界场景压力测试，并把关键决定写进 GLOSSARY.md 与 ADR。", example: "把结算模块里含义不清的术语理清，更新术语表和关键决策记录。", categoryId: "code" },
+  "grill-with-docs": { title: "边追问边沉淀文档", summary: "高强度的计划或设计访谈，同时构建领域模型，在追问过程中更新术语表与 ADR。", example: "对我的同步方案做一轮深度追问，并把关键术语和取舍写进文档。", categoryId: "workflow" },
+  "implement": { title: "按规格或工单实现", summary: "基于规格或工单落地代码：先取工单确认标题，行为变更前调用 tdd，完成后提交并调用 code-review 复查。", example: "按这份规格和拆分好的工单开始实现，每个行为先走 TDD。", categoryId: "code" },
+  "implement-spec": { title: "整份规格并行实现", summary: "把整份规格的工单当作任务图，在独立 worktree 中并行派发就绪前沿的实现子代理，汇入集成分支并以 code-review 收尾。", example: "这份规格已拆成带依赖的工单，按任务图并行实现并汇入集成分支。", categoryId: "code" },
+  "improve-codebase-architecture": { title: "代码库架构体检", summary: "扫描代码库里的模块深化机会，生成可视化 HTML 报告，再逐项追问并挑选值得做的改造。", example: "体检这个仓库，找出最值得做的模块深化改造并做成 HTML 报告。", categoryId: "code" },
+  "pr": { title: "撰写 PR 说明", summary: "按固定形状写 PR 正文：用最小可视化讲清摘要，给出前后证据，并标注合并风险、单向或双向门与影响范围。", example: "根据当前分支的提交和测试结果，写一份带证据和风险判断的 PR 说明。", categoryId: "express" },
+  "prototype": { title: "一次性原型验证", summary: "用可丢弃的原型回答设计问题：状态或逻辑用单个可分享 HTML，界面可做几个差异明显、可切换的变体。", example: "先做一个一次性原型验证这个状态机的手感，再决定怎么实现。", categoryId: "workflow" },
+  "research": { title: "一手资料调研", summary: "派后台代理对照高可信一手资料（官方文档、源码、规范）调查问题，把带引用的发现写成 Markdown 文件留在仓库。", example: "调研这个 API 的官方限制和源码行为，把带出处的结论保存成笔记。", categoryId: "workflow" },
+  "retro": { title: "编码会话复盘", summary: "回看一次编码会话，按严重度提出代理环境的改进：导航线索、自动检查、编码规范、引导文件、工具经济与信息获取。", example: "复盘这次调试会话，指出最该补的自动检查和代理环境改进。", categoryId: "context" },
+  "setup-matt-pocock-skills": { title: "初始化 Matt 技能工作流", summary: "每个仓库运行一次：配置问题跟踪器、分诊标签词汇与领域文档布局，生成其他工程技能需要的代理文档。", example: "把这个仓库配置成适合 Matt Pocock 工程技能的工作区，先问我用哪个问题跟踪器。", categoryId: "workflow" },
+  "tdd": { title: "测试驱动开发（红绿循环）", summary: "红→绿参考与规则：什么是好测试、接缝放在哪、常见反模式与循环纪律，以垂直切片在公共接口上逐条交付。", example: "用 TDD 给结算功能定好几个接缝，从第一条红绿切片开始。", categoryId: "verify" },
+  "to-spec": { title: "把当前对话整理成规格", summary: "不做额外访谈，直接把当前对话综合成规格并发布到项目问题跟踪器。", example: "把刚才讨论的方案整理成规格，发布到项目跟踪器。", categoryId: "workflow" },
+  "to-tickets": { title: "把计划拆成工单", summary: "把计划、规格或当前对话拆成一组带阻塞关系的示踪子弹工单，可写成文本文件，也可在真实跟踪器里建原生阻塞链接。", example: "把这份规格拆成能独立验证的工单，并标明阻塞关系。", categoryId: "workflow" },
+  "triage": { title: "问题与 PR 分诊", summary: "按分诊角色状态机推进议题和外部 PR：分类、验证、必要时追问，再路由到下一步。", example: "分诊这批新 issue 和外部 PR，先分类并核对是否可复现。", categoryId: "workflow" },
+  "wayfinder": { title: "大型任务路线图", summary: "把超过单个代理会话容量的大块工作规划成问题跟踪器上的共享决策地图，逐个解决决策工单直到路径清晰。", example: "这次平台迁移超出一次会话能装下的范围，帮我画一张决策地图并逐项攻克。", categoryId: "workflow" },
+  "wizard": { title: "交互式 Bash 向导", summary: "生成交互式 bash 向导，带人完成只有本人能做的步骤：开通基础设施、设置凭据或 CI 密钥、操作第三方控制台或执行一次性迁移切换。", example: "写一个向导带我完成新项目的云凭据和 CI 密钥配置。", categoryId: "code" },
+  "grill-me": { title: "追问式需求澄清", summary: "对计划或设计做不留盲点的高强度访谈，直到设计树的每个分支都被解决。", example: "别急着写代码，先对这个同步方案做一轮毫不留情的追问。", categoryId: "workflow" },
+  "grilling": { title: "连续追问原语", summary: "可复用的深度访谈原语：围绕计划、决策或想法连续追问，直到所有分支都明确，是 grill-me 与 grill-with-docs 的底层能力。", example: "用连续追问帮我把这个决定的每个分支都定清楚。", categoryId: "workflow" },
+  "handoff": { title: "会话交接文档", summary: "把当前对话压缩成一份交接文档，写明时间、已验证状态和下一步建议技能，让另一个代理能立即接手。", example: "把当前进度整理成交接文档，我要换一个代理继续做。", categoryId: "context" },
+  "teach": { title: "多轮工作区教学", summary: "把教与学变成一个持续工作区：围绕学习使命组织资源、学习记录与单课 HTML，用检索练习和间隔复习在多轮会话中真正掌握新技能或概念。", example: "我想用几轮时间学会事件溯源，帮我建一个教学计划和学习记录。", categoryId: "express" },
+  "to-questionnaire": { title: "把决策变成问卷", summary: "当你无法独自回答一个决策时，把它变成给知情者填写的 Markdown 问卷；先追问发送对象与所需回报，再组织问题。", example: "把这个需要负责人拍板的权限方案变成一份可以异步填写的问卷。", categoryId: "context" },
+  "wait-what": { title: "没听懂，换个说法", summary: "当上一条消息没听懂时，用 ASD-STE100 简化技术英语和项目术语表重新讲清楚，并补上缺少的上下文。", example: "等等，我完全没跟上，用 GLOSSARY 里的说法重新讲一遍。", categoryId: "express" },
+  "writing-for-agents": { title: "写给代理看的文档", summary: "写和维护面向代理的文档：技能、AGENTS.md/CLAUDE.md，以及任何代理通过指针才能到达的文档。", example: "按代理可执行的写法重写这个技能和 AGENTS.md。", categoryId: "express" },
+};
 const meta: Record<string, SkillSeed> = { ...tdMeta };
 for (const [name, [title, summary]] of Object.entries(official)) {
   const categoryId = officialCat[name];
   if (!categoryId) throw new Error(`missing category for ${name}`);
   meta[name] = { title, summary, categoryId };
 }
+for (const [name, value] of Object.entries(matt)) {
+  if (!catIds.has(value.categoryId)) throw new Error(`unknown category for ${name}: ${value.categoryId}`);
+  if (meta[name]) throw new Error(`duplicate seed metadata for ${name}`);
+  meta[name] = { ...value, origin: "matt" };
+}
 for (const [name, value] of Object.entries(meta)) {
   if (!catIds.has(value.categoryId)) throw new Error(`unknown category ${name}: ${value.categoryId}`);
 }
 const out = `// 由 tools/build-seed.ts 生成，请勿手动编辑。\nimport type { SkillCategory, SkillSeed } from "./types.js";\n\nexport const DEFAULT_CATEGORIES: SkillCategory[] = ${JSON.stringify(categories, null, 2)};\n\nexport const SEED_META: Record<string, SkillSeed> = ${JSON.stringify(meta, null, 2)};\n`;
 fs.writeFileSync(path.join(root, "src", "seed.ts"), out, "utf8");
-console.log(JSON.stringify({ td: Object.keys(tdMeta).length, examples: Object.keys(promptExamples).length, official: Object.keys(official).length, seed: Object.keys(meta).length, categories: categories.length }));
+console.log(JSON.stringify({ td: Object.keys(tdMeta).length, examples: Object.keys(promptExamples).length, official: Object.keys(official).length, matt: Object.keys(matt).length, seed: Object.keys(meta).length, categories: categories.length }));

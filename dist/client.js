@@ -23,11 +23,13 @@ window.__ModuleLoader__.load({
       cwd: null,
       draft: "",
       composerActions: null,
-      lastLoadedAt: 0
+      lastLoadedAt: 0,
+      editor: null
     };
     const listeners = /* @__PURE__ */ new Set();
     let toastTimer;
     let loadSeq = 0;
+    let editorSeq = 0;
     let currentLoad = null;
     function emit() {
       for (const listener of Array.from(listeners)) {
@@ -116,12 +118,317 @@ window.__ModuleLoader__.load({
       G.activeTag = "all";
       G.query = "";
       G.toast = null;
+      G.editor = null;
+      editorSeq += 1;
       emit();
     }
     function closePicker() {
+      editorSeq += 1;
+      G.editor = null;
       if (!G.picker) return;
       G.picker = false;
       emit();
+    }
+    function draftFromMeta(meta) {
+      return { description: meta.description, whenToUse: meta.whenToUse, modelInvocable: meta.modelInvocable, userInvocable: meta.userInvocable, body: meta.body };
+    }
+    function draftEqual(left, right) {
+      return Boolean(left && right && left.description === right.description && left.whenToUse === right.whenToUse && left.modelInvocable === right.modelInvocable && left.userInvocable === right.userInvocable && left.body === right.body);
+    }
+    function editorDirty(session) {
+      if (!session || session.loading || session.saving || session.loadError) return false;
+      if (session.main && session.mode === "structured" && session.metadata) return !draftEqual(session.metadata, session.originalMeta);
+      return session.content !== session.original;
+    }
+    function editorBusy(session) {
+      return Boolean(session && (session.saving || Boolean(session.translating)));
+    }
+    function requestClosePicker() {
+      const session = G.editor;
+      if (session) {
+        if (editorBusy(session)) return;
+        if (editorDirty(session)) {
+          if (!session.confirmLeave) {
+            session.confirmLeave = true;
+            session.confirmSwitchFile = null;
+            emit();
+          }
+          return;
+        }
+      }
+      closePicker();
+    }
+    function requestLeaveEditor() {
+      const session = G.editor;
+      if (!session) return;
+      if (editorBusy(session)) return;
+      if (editorDirty(session)) {
+        session.confirmLeave = true;
+        session.confirmSwitchFile = null;
+        emit();
+        return;
+      }
+      editorSeq += 1;
+      G.editor = null;
+      emit();
+    }
+    function continueEditing() {
+      const session = G.editor;
+      if (!session) return;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+    }
+    function discardEditing() {
+      const session = G.editor;
+      if (!session || editorBusy(session)) return;
+      const switchTo = session.confirmSwitchFile;
+      if (switchTo) {
+        session.confirmLeave = false;
+        session.confirmSwitchFile = null;
+        beginLoadEditorFile(session, switchTo);
+        return;
+      }
+      editorSeq += 1;
+      G.editor = null;
+      emit();
+    }
+    function applyEditorDocument(session, document2) {
+      session.path = document2.path;
+      session.root = document2.root ?? null;
+      session.files = Array.isArray(document2.files) ? document2.files : [];
+      session.filesTruncated = Boolean(document2.filesTruncated);
+      session.main = document2.main !== false;
+      session.file = document2.file || (session.main ? "SKILL.md" : "");
+      session.revision = document2.revision;
+      session.content = document2.content;
+      session.original = document2.content;
+      session.metadata = null;
+      session.originalMeta = null;
+      session.otherFields = [];
+      session.mode = "raw";
+      if (session.main && document2.metadata) {
+        const draft = draftFromMeta(document2.metadata);
+        session.metadata = { ...draft };
+        session.originalMeta = { ...draft };
+        session.otherFields = Array.isArray(document2.metadata.otherFields) ? document2.metadata.otherFields : [];
+        session.mode = "structured";
+      }
+      session.loading = false;
+      session.loadError = null;
+      session.saveError = null;
+      session.translating = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+    }
+    async function loadEditorDocument(seq, name, file) {
+      try {
+        const cwd = G.cwd;
+        const payload = { name };
+        if (cwd) payload.cwd = cwd;
+        if (file) payload.file = file;
+        const raw = await api("/skill/read", payload);
+        if (seq !== editorSeq || !G.editor || G.editor.name !== name) return;
+        applyEditorDocument(G.editor, raw);
+        emit();
+      } catch (err) {
+        if (seq !== editorSeq || !G.editor || G.editor.name !== name) return;
+        G.editor.loading = false;
+        G.editor.loadError = err instanceof Error ? err.message : String(err);
+        emit();
+      }
+    }
+    function beginLoadEditorFile(session, file, targetMain) {
+      const seq = ++editorSeq;
+      const isMain = targetMain ?? session.files.some((item) => item.type === "file" && item.main && item.path === file);
+      session.loading = true;
+      session.loadError = null;
+      session.saveError = null;
+      session.translating = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      session.path = "";
+      session.content = "";
+      session.original = "";
+      session.revision = "";
+      session.metadata = null;
+      session.originalMeta = null;
+      session.otherFields = [];
+      session.mode = "raw";
+      session.main = isMain;
+      session.file = file;
+      emit();
+      void loadEditorDocument(seq, session.name, isMain ? void 0 : file);
+    }
+    function openEditor(skill) {
+      if (!skill.editable) {
+        notify(skill.editBlockedReason || "\u8FD9\u4E2A\u6280\u80FD\u4E0D\u80FD\u5728\u6280\u80FD\u4E2D\u5FC3\u7F16\u8F91\u3002", "error");
+        return;
+      }
+      const seq = ++editorSeq;
+      G.editor = {
+        name: skill.name,
+        title: skill.title,
+        command: skill.command,
+        path: "",
+        root: null,
+        files: [],
+        filesTruncated: false,
+        main: true,
+        file: "SKILL.md",
+        revision: "",
+        content: "",
+        original: "",
+        mode: "raw",
+        metadata: null,
+        originalMeta: null,
+        otherFields: [],
+        loading: true,
+        saving: false,
+        translating: null,
+        loadError: null,
+        saveError: null,
+        confirmLeave: false,
+        confirmSwitchFile: null
+      };
+      G.toast = null;
+      emit();
+      void loadEditorDocument(seq, skill.name);
+    }
+    function retryEditor() {
+      const session = G.editor;
+      if (!session || editorBusy(session)) return;
+      beginLoadEditorFile(session, session.file, session.main);
+    }
+    function changeEditorContent(content) {
+      const session = G.editor;
+      if (!session || editorBusy(session) || session.loading || session.loadError) return;
+      session.content = content;
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+    }
+    function changeEditorMeta(patch) {
+      const session = G.editor;
+      if (!session || !session.metadata || editorBusy(session) || session.loading || session.loadError) return;
+      session.metadata = { ...session.metadata, ...patch };
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+    }
+    function changeEditorMode(mode) {
+      const session = G.editor;
+      if (!session || !session.main || !session.metadata || session.mode === mode || session.loading || editorBusy(session) || session.loadError || editorDirty(session)) return;
+      session.mode = mode;
+      session.saveError = null;
+      emit();
+    }
+    function selectEditorFile(file) {
+      const session = G.editor;
+      if (!session || session.loading || editorBusy(session) || session.loadError || file === session.file) return;
+      const entry = session.files.find((item) => item.type === "file" && item.path === file);
+      if (!entry || !entry.editable) return;
+      if (editorDirty(session)) {
+        session.confirmSwitchFile = file;
+        session.confirmLeave = false;
+        emit();
+        return;
+      }
+      beginLoadEditorFile(session, file);
+    }
+    async function translateEditorField(field) {
+      const session = G.editor;
+      if (!session || session.loading || editorBusy(session) || session.loadError) return;
+      let text = "";
+      if (field === "content") text = session.content;
+      else if (session.main && session.mode === "structured" && session.metadata) text = session.metadata[field];
+      if (!text.trim()) {
+        notify("\u6CA1\u6709\u53EF\u7FFB\u8BD1\u7684\u5185\u5BB9", "error");
+        return;
+      }
+      if (text.length > 5e4) {
+        notify("\u8981\u7FFB\u8BD1\u7684\u5185\u5BB9\u8D85\u8FC7 50000 \u5B57\u7B26\uFF0C\u8BF7\u5206\u6BB5\u7FFB\u8BD1", "error");
+        return;
+      }
+      session.translating = field;
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+      try {
+        const raw = await api("/skill/translate", { text, targetLanguage: "zh-CN" });
+        if (G.editor !== session || session.translating !== field) return;
+        const result = raw;
+        if (field === "content") session.content = result.text;
+        else if (session.metadata) session.metadata = { ...session.metadata, [field]: result.text };
+        session.translating = null;
+        const labels = { description: "\u6280\u80FD\u63CF\u8FF0", whenToUse: "\u8865\u5145\u9002\u7528\u65F6\u673A", body: "\u6307\u4EE4\u6B63\u6587", content: "\u5F53\u524D\u6587\u4EF6" };
+        notify(`${labels[field]}\u5DF2\u8BD1\u6210\u7B80\u4F53\u4E2D\u6587\uFF0C\u8BF7\u68C0\u67E5\u540E\u4FDD\u5B58`);
+        emit();
+      } catch (err) {
+        if (G.editor !== session) return;
+        session.translating = null;
+        session.saveError = err instanceof Error ? err.message : String(err);
+        emit();
+      }
+    }
+    async function saveEditor() {
+      const session = G.editor;
+      if (!session || editorBusy(session) || session.loading || session.loadError || !editorDirty(session)) return;
+      const targetName = session.name;
+      session.saving = true;
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+      try {
+        const payload = { name: targetName, baseRevision: session.revision };
+        if (G.cwd) payload.cwd = G.cwd;
+        if (session.main) {
+          payload.file = session.file;
+          if (session.mode === "structured" && session.metadata) payload.structured = session.metadata;
+          else payload.content = session.content;
+        } else {
+          payload.file = session.file;
+          payload.content = session.content;
+        }
+        const raw = await api("/skill/save", payload);
+        const saved = raw;
+        if (G.editor !== session) return;
+        session.content = saved.content;
+        session.original = saved.content;
+        session.revision = saved.revision;
+        if (saved.file) session.file = saved.file;
+        if (session.main) {
+          if (saved.metadata) {
+            const draft = draftFromMeta(saved.metadata);
+            session.metadata = { ...draft };
+            session.originalMeta = { ...draft };
+            session.otherFields = Array.isArray(saved.metadata.otherFields) ? saved.metadata.otherFields : [];
+          } else {
+            session.metadata = null;
+            session.originalMeta = null;
+            session.otherFields = [];
+            session.mode = "raw";
+          }
+        }
+        session.saving = false;
+        session.saveError = null;
+        const target = G.catalog ? G.catalog.skills.find((item) => item.name === targetName) : void 0;
+        if (target && session.main && saved.summary !== void 0 && saved.userInvocable !== void 0 && saved.modelInvocable !== void 0) {
+          target.summary = saved.summary;
+          target.userInvocable = saved.userInvocable;
+          target.modelInvocable = saved.modelInvocable;
+        }
+        notify(`\u5DF2\u4FDD\u5B58\u300C${session.title}\u300D`);
+      } catch (err) {
+        if (G.editor !== session) return;
+        session.saving = false;
+        session.saveError = err instanceof Error ? err.message : String(err);
+        emit();
+      }
     }
     function commandHits(draft, name) {
       const text = typeof draft === "string" ? draft : "";
@@ -215,6 +522,7 @@ window.__ModuleLoader__.load({
           target.lastUsedAt = usage.lastUsedAt;
         }
         emit();
+        void reloadCatalog({ force: true });
       }).catch(() => {
       });
     }
@@ -232,11 +540,15 @@ window.__ModuleLoader__.load({
       palette: '<path d="M12 3a9 9 0 1 0 0 18c1.4 0 2.1-.8 2.1-1.8 0-.8-.5-1.2-.5-2 0-1 .8-1.7 2-1.7h1.8c2 0 3.6-1.3 3.6-3.8C21 6.8 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/>',
       play: '<rect x="3" y="4" width="18" height="15" rx="3"/><path d="m10 8 5 3.5-5 3.5z"/><path d="M8 22h8"/>',
       file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h6"/>',
+      folder: '<path d="M3 6.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+      languages: '<path d="M4 5h8M8 3v2M11.5 5c-.7 3.2-2.8 6-6 7.5M6.5 8.5c1.2 1.7 2.7 2.9 4.5 3.5M12.5 20l4-10 4 10M14.2 16.5h4.6"/>',
       sparkles: '<path d="m12 3 1.8 4.8L18 9.5l-4.2 1.9L12 16l-1.8-4.6L6 9.5l4.2-1.7z"/><path d="m19 14 .8 2.1L22 17l-2.2.9L19 20.5l-.8-2.6L16 17l2.2-.9zM5 15l.7 1.6L7.5 17l-1.8.7L5 19.5l-.7-1.8L2.5 17l1.8-.4z"/>',
       plug: '<path d="m9 2 1 6M15 2l-1 6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
       box: '<path d="m12 2.5 8.5 4.7v9.6L12 21.5l-8.5-4.7V7.2z"/><path d="m3.5 7.2 8.5 4.8 8.5-4.8M12 12v9.5"/>',
       clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
       plus: '<path d="M12 5v14M5 12h14"/>',
+      pencil: '<path d="M4 20h4l10.5-10.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="m14.5 6.5 3 3"/>',
+      back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
       trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 10v7M14 10v7"/>',
       up: '<path d="m6 14 6-6 6 6"/>',
       down: '<path d="m6 10 6 6 6-6"/>',
@@ -319,7 +631,7 @@ window.__ModuleLoader__.load({
           onClick: (event) => {
             event.preventDefault();
             event.stopPropagation();
-            if (G.picker) closePicker();
+            if (G.picker) requestClosePicker();
             else openPicker();
           }
         },
@@ -330,12 +642,13 @@ window.__ModuleLoader__.load({
     }
     const KIND_TAGS = {
       poteto: { id: "poteto", label: "\u571F\u8C46\u5DE5\u4F5C\u6CD5", color: "#7558e8", soft: "rgba(117,88,232,.11)" },
-      builtin: { id: "builtin", label: "DSH \u81EA\u5E26", color: "#2563c9", soft: "rgba(37,99,201,.1)" },
+      matt: { id: "matt", label: "Matt Pocock", color: "#2563c9", soft: "rgba(37,99,201,.1)" },
+      builtin: { id: "builtin", label: "DSH \u81EA\u5E26", color: "#475569", soft: "rgba(71,85,105,.1)" },
       installed: { id: "installed", label: "\u5DF2\u88C5\u6269\u5C55", color: "#0f8a72", soft: "rgba(15,138,114,.1)" }
     };
-    const KIND_TAG_ORDER = ["poteto", "builtin", "installed"];
+    const KIND_TAG_ORDER = ["poteto", "matt", "builtin", "installed"];
     function isKindTag(value) {
-      return value === "poteto" || value === "builtin" || value === "installed";
+      return value === "poteto" || value === "matt" || value === "builtin" || value === "installed";
     }
     function swapItems(items, from, to) {
       const next = [...items];
@@ -452,15 +765,15 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!open) return void 0;
         const onKey = (event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            closePicker();
-          }
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          if (G.editor) requestLeaveEditor();
+          else closePicker();
         };
         const onDown = (event) => {
           const target = event.target;
           if (target && target.closest && (target.closest("[data-dsh-skill-hub-picker]") || target.closest("[data-dsh-skill-hub-entry]"))) return;
-          closePicker();
+          requestClosePicker();
         };
         document.addEventListener("keydown", onKey, true);
         document.addEventListener("pointerdown", onDown, true);
@@ -470,6 +783,39 @@ window.__ModuleLoader__.load({
         };
       }, [open]);
       if (!open) return null;
+      if (g.editor) {
+        const editorPanel = h(
+          "div",
+          {
+            className: "skh-root skh-picker skh-editor-panel",
+            role: "dialog",
+            "aria-label": "\u7F16\u8F91\u6280\u80FD",
+            "aria-modal": "true",
+            "data-dsh-skill-hub-picker": "",
+            "data-dsh-skill-hub-editor": "",
+            style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 0, bottom: 0, width: 900, height: 640, visibility: "hidden" }
+          },
+          h(SkillEditor, {
+            session: g.editor,
+            onBack: requestLeaveEditor,
+            onRetry: retryEditor,
+            onChangeContent: changeEditorContent,
+            onMetaChange: changeEditorMeta,
+            onModeChange: changeEditorMode,
+            onTranslate: (field) => {
+              void translateEditorField(field);
+            },
+            onSelectFile: selectEditorFile,
+            onSave: () => {
+              void saveEditor();
+            },
+            onContinue: continueEditing,
+            onDiscard: discardEditing
+          }),
+          h(Toast, null)
+        );
+        return h(Portal, null, editorPanel);
+      }
       const catalog = g.catalog;
       const { categories, visible, hiddenSkills, hiddenCount, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible } = browseModel(catalog, g);
       const pageSize = showingRemoved ? hiddenCount : totalVisible;
@@ -533,7 +879,7 @@ window.__ModuleLoader__.load({
             emit();
           } }, h(Icon, { name: "x", size: 13 })) : null
         ),
-        h("button", { type: "button", className: "skh-iconbtn skh-picker-close", "aria-label": "\u5173\u95ED\u6280\u80FD\u4E2D\u5FC3", onClick: closePicker }, h(Icon, { name: "x", size: 17 }))
+        h("button", { type: "button", className: "skh-iconbtn skh-picker-close", "aria-label": "\u5173\u95ED\u6280\u80FD\u4E2D\u5FC3", onClick: requestClosePicker }, h(Icon, { name: "x", size: 17 }))
       );
       let tagbar = null;
       if (catalog && !g.showHidden) {
@@ -704,10 +1050,11 @@ window.__ModuleLoader__.load({
                   category: group.category,
                   categories: catalog.categories,
                   tone: skillTone,
-                  busy,
+                  busy: busy || g.loading,
                   canMoveUp: index > 0,
                   canMoveDown: index < group.items.length - 1,
                   onPick: () => chooseSkill(skill),
+                  onEdit: () => openEditor(skill),
                   onMove: (direction) => {
                     const neighbor = group.items[index + direction];
                     if (neighbor) void runAction("move:" + skill.name, "/skill/reorder", { name: skill.name, target: neighbor.name });
@@ -745,6 +1092,301 @@ window.__ModuleLoader__.load({
         style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 0, bottom: 0, width: 900, height: 640, visibility: "hidden" }
       }, header, tagbar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body), h(Toast, null));
       return h(Portal, null, panel);
+    }
+    function buildEditorTree(files) {
+      const roots = [];
+      const directories = /* @__PURE__ */ new Map();
+      const ensureDirectory = (directoryPath) => {
+        const existing = directories.get(directoryPath);
+        if (existing) return existing;
+        const name = directoryPath.split("/").pop() || directoryPath;
+        const node = { name, path: directoryPath, directory: true, children: [] };
+        directories.set(directoryPath, node);
+        const parentPath = directoryPath.includes("/") ? directoryPath.slice(0, directoryPath.lastIndexOf("/")) : "";
+        (parentPath ? ensureDirectory(parentPath).children : roots).push(node);
+        return node;
+      };
+      for (const entry of files) {
+        if (entry.type === "directory") {
+          ensureDirectory(entry.path);
+          continue;
+        }
+        const node = { name: entry.path.split("/").pop() || entry.path, path: entry.path, directory: false, file: entry, children: [] };
+        const parentPath = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
+        (parentPath ? ensureDirectory(parentPath).children : roots).push(node);
+      }
+      const order = (nodes) => {
+        nodes.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, "en"));
+        for (const node of nodes) if (node.directory) order(node.children);
+      };
+      order(roots);
+      return roots;
+    }
+    function formatFileSize(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+      return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    }
+    function editorFileIcon(filePath) {
+      const lower = filePath.toLowerCase();
+      if (/\.(md|markdown|mdx|txt|rst)$/.test(lower)) return "file";
+      if (/\.(js|ts|tsx|jsx|mjs|cjs|py|sh|bash|ps1|go|rs|java|rb|php|css|html|xml|sql)$/.test(lower)) return "code";
+      if (/\.(json|ya?ml|toml|ini|env)$/.test(lower)) return "sliders";
+      return "file";
+    }
+    function editorProseFile(filePath) {
+      return /\.(md|markdown|mdx|txt|rst)$/i.test(filePath);
+    }
+    function SkillEditor(props) {
+      const s = props.session;
+      const dirty = editorDirty(s);
+      const busy = editorBusy(s);
+      const structuredMeta = s.main && s.mode === "structured" ? s.metadata : null;
+      const descriptionLength = structuredMeta ? [...structuredMeta.description.trim()].length : 0;
+      const whenLength = structuredMeta ? [...structuredMeta.whenToUse.trim()].length : 0;
+      const descriptionProblem = structuredMeta ? !structuredMeta.description.trim() ? "\u6280\u80FD\u63CF\u8FF0\u4E0D\u80FD\u4E3A\u7A7A\u3002" : descriptionLength > 1024 ? "\u6280\u80FD\u63CF\u8FF0\u4E0D\u80FD\u8D85\u8FC7 1024 \u4E2A\u5B57\u7B26\u3002" : null : null;
+      const whenProblem = structuredMeta && whenLength > 1024 ? "\u8865\u5145\u9002\u7528\u65F6\u673A\u4E0D\u80FD\u8D85\u8FC7 1024 \u4E2A\u5B57\u7B26\u3002" : null;
+      const invocationProblem = structuredMeta && !structuredMeta.modelInvocable && !structuredMeta.userInvocable ? "\u81F3\u5C11\u8981\u4FDD\u7559\u4E00\u79CD\u8C03\u7528\u65B9\u5F0F\u3002" : null;
+      const validationProblem = descriptionProblem || whenProblem || invocationProblem;
+      const canSave = dirty && !busy && !s.loading && !validationProblem;
+      const rootName = s.root ? s.root.split(/[\\/]/).filter(Boolean).pop() || s.root : null;
+      const activeLabel = s.main ? s.file : s.file;
+      const fileCount = s.files.filter((item) => item.type === "file").length;
+      const modeSwitch = s.main && s.metadata ? h(
+        "div",
+        { className: "skh-mode-switch", role: "tablist", "aria-label": "\u7F16\u8F91\u6A21\u5F0F" },
+        h(
+          "button",
+          { type: "button", role: "tab", "aria-selected": s.mode === "structured", className: "skh-mode-btn" + (s.mode === "structured" ? " is-active" : ""), "data-skh-action": "mode-structured", disabled: busy || s.loading || s.mode !== "structured" && dirty, title: s.mode !== "structured" && dirty ? "\u5148\u4FDD\u5B58\u6216\u653E\u5F03\u5F53\u524D\u4FEE\u6539\u518D\u5207\u6362\u6A21\u5F0F" : "\u6309\u5B57\u6BB5\u7ED3\u6784\u5316\u7F16\u8F91", onClick: () => props.onModeChange("structured") },
+          h(Icon, { name: "sliders", size: 13 }),
+          "\u7ED3\u6784\u5316"
+        ),
+        h(
+          "button",
+          { type: "button", role: "tab", "aria-selected": s.mode === "raw", className: "skh-mode-btn" + (s.mode === "raw" ? " is-active" : ""), "data-skh-action": "mode-raw", disabled: busy || s.loading || s.mode !== "raw" && dirty, title: s.mode !== "raw" && dirty ? "\u5148\u4FDD\u5B58\u6216\u653E\u5F03\u5F53\u524D\u4FEE\u6539\u518D\u5207\u6362\u6A21\u5F0F" : "\u76F4\u63A5\u7F16\u8F91\u6574\u4E2A Markdown \u539F\u6587", onClick: () => props.onModeChange("raw") },
+          h(Icon, { name: "pencil", size: 13 }),
+          "\u539F\u6587"
+        )
+      ) : null;
+      const head = h(
+        "div",
+        { className: "skh-editor-head" },
+        h(
+          "button",
+          { type: "button", className: "skh-btn skh-editor-back", disabled: busy || s.loading, title: "\u8FD4\u56DE\u6280\u80FD\u5217\u8868", "data-skh-action": "back", onClick: props.onBack },
+          h(Icon, { name: "back", size: 15 }),
+          "\u8FD4\u56DE\u6280\u80FD"
+        ),
+        h(
+          "div",
+          { className: "skh-editor-title" },
+          h("strong", null, `\u7F16\u8F91\u300C${s.title}\u300D`),
+          h("small", { title: s.path || s.command }, s.path ? `${rootName ? rootName + "/" : ""}${s.file}` : s.command)
+        ),
+        modeSwitch,
+        h(
+          "div",
+          { className: "skh-editor-actions" },
+          h(
+            "button",
+            { type: "button", className: "skh-btn skh-btn-primary", disabled: !canSave, title: validationProblem || (dirty ? "\u4FDD\u5B58\u5230\u78C1\u76D8\uFF08Ctrl+S\uFF09" : "\u8FD8\u6CA1\u6709\u4FEE\u6539"), "aria-label": `\u4FDD\u5B58\u6280\u80FD\u300C${s.title}\u300D`, "data-skh-action": "save", onClick: props.onSave },
+            h(Icon, { name: s.saving ? "clock" : "check", size: 15 }),
+            s.saving ? "\u6B63\u5728\u4FDD\u5B58\u2026" : "\u4FDD\u5B58\u4FEE\u6539"
+          )
+        )
+      );
+      if (s.loading) {
+        return h(
+          "div",
+          { className: "skh-editor", "data-skh-editor": "" },
+          head,
+          h("div", { className: "skh-center skh-loading" }, h("div", { className: "skh-spinner" }), h("strong", null, "\u6B63\u5728\u6253\u5F00\u6280\u80FD\u6587\u4EF6\u2026"), h("span", null, "\u8BFB\u53D6\u6280\u80FD\u5185\u5BB9\u4E0E\u6587\u4EF6\u7ED3\u6784"))
+        );
+      }
+      if (s.loadError) {
+        return h(
+          "div",
+          { className: "skh-editor", "data-skh-editor": "" },
+          head,
+          h(
+            "div",
+            { className: "skh-center skh-error" },
+            h("span", { className: "skh-error-icon" }, h(Icon, { name: "alert", size: 26 })),
+            h("strong", null, "\u6682\u65F6\u6253\u4E0D\u5F00\u8FD9\u4E2A\u6280\u80FD"),
+            h("span", null, s.loadError),
+            h("button", { type: "button", className: "skh-btn", "data-skh-action": "retry", onClick: props.onRetry }, h(Icon, { name: "refresh", size: 15 }), "\u91CD\u65B0\u8BFB\u53D6")
+          )
+        );
+      }
+      const alert = s.saveError ? h("div", { className: "skh-editor-alert", role: "alert" }, h(Icon, { name: "alert", size: 15 }), h("span", null, s.saveError)) : null;
+      const confirming = s.confirmLeave || Boolean(s.confirmSwitchFile);
+      const confirm = confirming ? h(
+        "div",
+        { className: "skh-editor-confirm", role: "alertdialog", "aria-label": "\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539" },
+        h("span", null, s.confirmSwitchFile ? `\u5F53\u524D\u6587\u4EF6\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u5207\u6362\u5230\u300C${s.confirmSwitchFile}\u300D\u540E\u4F1A\u4E22\u5931\u3002` : "\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u653E\u5F03\u540E\u4F1A\u6062\u590D\u4E3A\u78C1\u76D8\u4E0A\u7684\u5185\u5BB9\u3002"),
+        h(
+          "span",
+          { className: "skh-editor-confirm-actions" },
+          h("button", { type: "button", className: "skh-btn", "data-skh-action": "continue", onClick: props.onContinue }, "\u7EE7\u7EED\u7F16\u8F91"),
+          h("button", { type: "button", className: "skh-btn skh-btn-danger", "data-skh-action": "discard", onClick: props.onDiscard }, s.confirmSwitchFile ? "\u653E\u5F03\u5E76\u5207\u6362" : "\u653E\u5F03\u4FEE\u6539")
+        )
+      ) : null;
+      const translateButton = (field, text, label) => h("button", {
+        type: "button",
+        className: "skh-mini-btn",
+        "data-skh-action": "translate-" + field,
+        disabled: busy || !text.trim(),
+        title: `\u628A${label}\u53D1\u9001\u5230\u7FFB\u8BD1\u670D\u52A1\u5E76\u66FF\u6362\u4E3A\u7B80\u4F53\u4E2D\u6587\uFF08\u4E0D\u4F1A\u81EA\u52A8\u4FDD\u5B58\uFF09`,
+        onClick: () => props.onTranslate(field)
+      }, h(Icon, { name: s.translating === field ? "clock" : "languages", size: 13 }), s.translating === field ? "\u6B63\u5728\u7FFB\u8BD1\u2026" : "\u8BD1\u6210\u7B80\u4F53\u4E2D\u6587");
+      const renderTree = (nodes, depth) => nodes.map((node) => {
+        const paddingLeft = `${8 + depth * 13}px`;
+        if (node.directory) {
+          return h(
+            "div",
+            { key: "d:" + node.path, className: "skh-tree-group" },
+            h("div", { className: "skh-tree-row is-dir", style: { paddingLeft } }, h(Icon, { name: "folder", size: 13 }), h("span", { className: "skh-tree-label", title: node.path }, node.name)),
+            renderTree(node.children, depth + 1)
+          );
+        }
+        const entry = node.file;
+        const active = entry.path === s.file;
+        return h("button", {
+          key: "f:" + entry.path,
+          type: "button",
+          className: "skh-tree-row is-file" + (active ? " is-active" : "") + (entry.main ? " is-main" : ""),
+          style: { paddingLeft },
+          disabled: busy || !entry.editable || active,
+          title: entry.editable ? entry.path : entry.reason || entry.path,
+          "data-skh-file": entry.path,
+          "data-skh-action": "file",
+          onClick: () => props.onSelectFile(entry.path)
+        }, h(Icon, { name: editorFileIcon(entry.path), size: 13 }), h("span", { className: "skh-tree-label" }, node.name), entry.main ? h("em", { className: "skh-tree-badge" }, "\u4E3B") : null, entry.editable ? null : h("span", { className: "skh-tree-lock" }, "\u53EA\u8BFB"));
+      });
+      const tree = h(
+        "aside",
+        { className: "skh-editor-files", "data-skh-file-tree": "" },
+        h("div", { className: "skh-editor-files-head" }, h(Icon, { name: "folder", size: 14 }), h("strong", null, "\u6280\u80FD\u6587\u4EF6"), h("span", null, `${fileCount} \u4E2A\u6587\u4EF6`)),
+        h("div", { className: "skh-editor-tree" }, renderTree(buildEditorTree(s.files), 0)),
+        s.filesTruncated ? h("div", { className: "skh-editor-files-note" }, "\u6587\u4EF6\u8F83\u591A\uFF0C\u53EA\u663E\u793A\u524D 500 \u9879\u3002") : null,
+        h("div", { className: "skh-editor-files-note" }, "\u4FDD\u5B58\u4E0E\u7FFB\u8BD1\u53EA\u4F5C\u7528\u4E8E\u5F53\u524D\u6253\u5F00\u7684\u6587\u4EF6\u3002")
+      );
+      let work;
+      const saveOnKey = (event) => {
+        if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "s") {
+          event.preventDefault();
+          if (canSave) props.onSave();
+        }
+      };
+      if (structuredMeta) {
+        const bodyLines = structuredMeta.body ? structuredMeta.body.split(/\r?\n/).length : 0;
+        const fieldAlert = validationProblem && dirty ? h("div", { className: "skh-field-warn", role: "status" }, h(Icon, { name: "alert", size: 13 }), h("span", null, validationProblem)) : null;
+        work = h(
+          "div",
+          { className: "skh-editor-work", "data-skh-editor-mode": "structured" },
+          alert,
+          confirm,
+          fieldAlert,
+          h(
+            "div",
+            { className: "skh-form" },
+            h(
+              "section",
+              { className: "skh-field", "data-skh-field": "description" },
+              h("div", { className: "skh-field-head" }, h("label", { className: "skh-field-label" }, "\u6280\u80FD\u63CF\u8FF0"), h("span", { className: "skh-form-meta" }, `${descriptionLength} / 1024`), translateButton("description", structuredMeta.description, "\u6280\u80FD\u63CF\u8FF0")),
+              h("textarea", { className: "skh-input skh-desc-input", rows: 4, value: structuredMeta.description, spellCheck: false, disabled: busy, "aria-label": "\u6280\u80FD\u63CF\u8FF0", "data-skh-meta-input": "description", onChange: (event) => props.onMetaChange({ description: String(event.target.value) }), onKeyDown: saveOnKey }),
+              h("small", { className: "skh-field-hint" }, "\u8FD9\u662F\u4EE3\u7406\u542F\u52A8\u65F6\u552F\u4E00\u5E38\u9A7B\u52A0\u8F7D\u7684\u8BF4\u660E\uFF1A\u7528\u7B2C\u4E09\u4EBA\u79F0\u5199\u6E05\u300C\u505A\u4EC0\u4E48 + \u4EC0\u4E48\u65F6\u5019\u7528\u300D\uFF0C\u5E76\u5E26\u4E0A\u7528\u6237\u4F1A\u8BF4\u7684\u5173\u952E\u8BCD\u3002")
+            ),
+            h(
+              "section",
+              { className: "skh-field", "data-skh-field": "whenToUse" },
+              h("div", { className: "skh-field-head" }, h("label", { className: "skh-field-label" }, "\u8865\u5145\u9002\u7528\u65F6\u673A\uFF08\u53EF\u9009\uFF09"), h("span", { className: "skh-form-meta" }, `${whenLength} / 1024`), translateButton("whenToUse", structuredMeta.whenToUse, "\u8865\u5145\u9002\u7528\u65F6\u673A")),
+              h("textarea", { className: "skh-input", rows: 2, value: structuredMeta.whenToUse, spellCheck: false, disabled: busy, placeholder: "\u4F8B\u5982\uFF1A\u7528\u6237\u8BF4\u2026\u2026\u3001\u9700\u8981\u2026\u2026\u65F6\u4F7F\u7528\uFF1B\u4E0D\u9002\u7528\u4E8E\u2026\u2026", "aria-label": "\u8865\u5145\u9002\u7528\u65F6\u673A", "data-skh-meta-input": "whenToUse", onChange: (event) => props.onMetaChange({ whenToUse: String(event.target.value) }), onKeyDown: saveOnKey }),
+              h("small", { className: "skh-field-hint" }, "\u5199\u5165 DSH \u652F\u6301\u7684 whenToUse \u5C5E\u6027\uFF1B\u5982\u679C\u63CF\u8FF0\u91CC\u5DF2\u7ECF\u5199\u6E05\u89E6\u53D1\u6761\u4EF6\uFF0C\u53EF\u4EE5\u7559\u7A7A\u3002")
+            ),
+            h(
+              "section",
+              { className: "skh-field", "data-skh-field": "invocation" },
+              h("div", { className: "skh-field-head" }, h("span", { className: "skh-field-label" }, "\u8C03\u7528\u65B9\u5F0F"), h("span", { className: "skh-form-meta" }, "\u81F3\u5C11\u4FDD\u7559\u4E00\u79CD")),
+              h(
+                "div",
+                { className: "skh-invoke-grid" },
+                h(
+                  "label",
+                  { className: "skh-toggle-card" + (structuredMeta.modelInvocable ? " is-on" : "") },
+                  h("input", { type: "checkbox", checked: structuredMeta.modelInvocable, disabled: busy, "data-skh-meta-toggle": "modelInvocable", onChange: (event) => props.onMetaChange({ modelInvocable: Boolean(event.target.checked) }) }),
+                  h("span", { className: "skh-toggle-text" }, h("strong", null, "Agent \u4E3B\u52A8\u8C03\u7528"), h("small", null, "\u63CF\u8FF0\u5339\u914D\u65F6\uFF0C\u4EE3\u7406\u53EF\u4EE5\u81EA\u5DF1\u52A0\u8F7D\u8FD9\u4E2A\u6280\u80FD\u3002\u5173\u95ED\u4F1A\u5199\u5165 disable-model-invocation: true\uFF0C\u53EA\u80FD\u7531\u7528\u6237\u624B\u52A8\u89E6\u53D1\u3002"))
+                ),
+                h(
+                  "label",
+                  { className: "skh-toggle-card" + (structuredMeta.userInvocable ? " is-on" : "") },
+                  h("input", { type: "checkbox", checked: structuredMeta.userInvocable, disabled: busy, "data-skh-meta-toggle": "userInvocable", onChange: (event) => props.onMetaChange({ userInvocable: Boolean(event.target.checked) }) }),
+                  h("span", { className: "skh-toggle-text" }, h("strong", null, "\u7528\u6237\u4E3B\u52A8\u8C03\u7528"), h("small", null, "\u53EF\u4EE5\u5728\u8F93\u5165\u6846\u7528 /\u547D\u4EE4 \u6216\u4ECE\u6280\u80FD\u4E2D\u5FC3\u8C03\u7528\u3002\u5173\u95ED\u4F1A\u5199\u5165 user-invocable: false\uFF0C\u53EA\u7559\u7ED9\u4EE3\u7406\u81EA\u52A8\u4F7F\u7528\u3002"))
+                )
+              ),
+              h("small", { className: "skh-field-hint" }, "\u4E24\u4E2A\u90FD\u5F00\uFF1A\u53CC\u65B9\u90FD\u53EF\u7528\u3002\u53EA\u5173 Agent\uFF1A\u7EAF\u624B\u52A8\u547D\u4EE4\u3002\u53EA\u5173\u7528\u6237\uFF1A\u4EC5\u4EE3\u7406\u81EA\u52A8\u4F7F\u7528\u3002\u4FDD\u5B58\u540E\u7ACB\u5373\u5F71\u54CD DSH \u6280\u80FD\u76EE\u5F55\u3002")
+            ),
+            h(
+              "section",
+              { className: "skh-field skh-field-body", "data-skh-field": "body" },
+              h("div", { className: "skh-field-head" }, h("label", { className: "skh-field-label" }, "\u6307\u4EE4\u6B63\u6587"), h("span", { className: "skh-form-meta" }, `${bodyLines} \u884C \xB7 ${structuredMeta.body.length} \u5B57\u7B26`), translateButton("body", structuredMeta.body, "\u6307\u4EE4\u6B63\u6587")),
+              h("textarea", { className: "skh-input skh-body-input", value: structuredMeta.body, spellCheck: false, disabled: busy, "aria-label": "\u6307\u4EE4\u6B63\u6587", "data-skh-meta-input": "body", onChange: (event) => props.onMetaChange({ body: String(event.target.value) }), onKeyDown: saveOnKey }),
+              h("small", { className: "skh-field-hint" }, "\u6B63\u6587\u53EA\u5728\u6280\u80FD\u6FC0\u6D3B\u540E\u52A0\u8F7D\u3002\u7EC6\u8282\u653E references/\uFF0C\u6A21\u677F\u653E assets/\uFF0C\u786E\u5B9A\u6027\u811A\u672C\u653E scripts/\uFF1B\u4E3B\u6587\u4EF6\u5EFA\u8BAE\u63A7\u5236\u5728 500 \u884C\u4EE5\u5185\u3002")
+            ),
+            s.otherFields.length ? h(
+              "details",
+              { className: "skh-other-fields" },
+              h("summary", null, `\u5176\u4ED6\u5C5E\u6027\uFF08${s.otherFields.length}\uFF09\xB7 \u539F\u6837\u4FDD\u7559\uFF0C\u5207\u5230\u539F\u6587\u53EF\u7F16\u8F91`),
+              s.otherFields.map((field) => h("div", { key: field.key, className: "skh-other-row" }, h("code", null, field.key), h("span", null, field.preview)))
+            ) : null
+          ),
+          h(
+            "div",
+            { className: "skh-editor-status" },
+            h("span", { className: dirty ? "is-dirty" : "" }, s.saving ? "\u6B63\u5728\u5199\u5165\u6587\u4EF6\u2026" : s.translating ? "\u6B63\u5728\u7FFB\u8BD1\u2026" : validationProblem ? validationProblem : dirty ? "\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539 \xB7 Ctrl+S \u4FDD\u5B58" : "\u4E0E\u78C1\u76D8\u5185\u5BB9\u4E00\u81F4"),
+            h("span", null, `\u6B63\u6587 ${structuredMeta.body.length} \u5B57\u7B26`)
+          )
+        );
+      } else {
+        const canTranslateFile = !s.main && editorProseFile(s.file);
+        const rawToolbar = h(
+          "div",
+          { className: "skh-raw-toolbar" },
+          h("span", { className: "skh-raw-file" }, h(Icon, { name: editorFileIcon(s.file), size: 13 }), s.file, s.main ? h("em", { className: "skh-tree-badge" }, "\u4E3B") : null),
+          canTranslateFile ? translateButton("content", s.content, "\u5F53\u524D\u6587\u4EF6") : null
+        );
+        work = h(
+          "div",
+          { className: "skh-editor-work", "data-skh-editor-mode": "raw" },
+          alert,
+          confirm,
+          h("div", { className: "skh-editor-hint" }, s.main ? "\u539F\u6587\u6A21\u5F0F\u76F4\u63A5\u7F16\u8F91\u6574\u4E2A Markdown \u6587\u4EF6\uFF1A\u9876\u90E8\u4E24\u9053 --- \u4E4B\u95F4\u662F YAML \u5C5E\u6027\uFF08name \u4E0E description \u5FC5\u586B\uFF0Cname \u4E0D\u80FD\u4FEE\u6539\uFF09\uFF0C\u4E0B\u9762\u662F\u6B63\u6587\u3002\u5207\u56DE\u7ED3\u6784\u5316\u6A21\u5F0F\u53EF\u6309\u5B57\u6BB5\u4FEE\u6539\u5E76\u4F7F\u7528\u7FFB\u8BD1\u3002" : `\u6B63\u5728\u67E5\u770B ${s.file} \u539F\u6587\u3002\u4FDD\u5B58\u4F1A\u76F4\u63A5\u5199\u56DE\u8FD9\u4E2A\u6587\u4EF6${canTranslateFile ? "\uFF1B\u53EF\u4EE5\u5148\u628A\u5185\u5BB9\u8BD1\u6210\u7B80\u4F53\u4E2D\u6587\u518D\u68C0\u67E5\u4FDD\u5B58" : "\uFF1B\u4EE3\u7801\u4E0E\u914D\u7F6E\u6587\u4EF6\u4E0D\u63D0\u4F9B\u6574\u6587\u4EF6\u7FFB\u8BD1"}\u3002`),
+          rawToolbar,
+          h("textarea", {
+            className: "skh-editor-text",
+            value: s.content,
+            spellCheck: false,
+            disabled: busy,
+            autoFocus: true,
+            "aria-label": s.main ? `\u7F16\u8F91\u300C${s.title}\u300D\u7684 SKILL.md \u539F\u6587` : `\u7F16\u8F91\u300C${s.title}\u300D\u7684 ${s.file} \u539F\u6587`,
+            "data-skh-editor-input": "",
+            onChange: (event) => props.onChangeContent(String(event.target.value)),
+            onKeyDown: (event) => {
+              if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "s") {
+                event.preventDefault();
+                if (canSave) props.onSave();
+              }
+            }
+          }),
+          h(
+            "div",
+            { className: "skh-editor-status" },
+            h("span", { className: dirty ? "is-dirty" : "" }, s.saving ? "\u6B63\u5728\u5199\u5165\u6587\u4EF6\u2026" : s.translating ? "\u6B63\u5728\u7FFB\u8BD1\u5F53\u524D\u6587\u4EF6\u2026" : dirty ? "\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539 \xB7 Ctrl+S \u4FDD\u5B58" : "\u4E0E\u78C1\u76D8\u5185\u5BB9\u4E00\u81F4"),
+            h("span", null, `${s.content.length} \u4E2A\u5B57\u7B26`)
+          )
+        );
+      }
+      return h("div", { className: "skh-editor", "data-skh-editor": "" }, head, h("div", { className: "skh-editor-main" }, tree, work));
     }
     function SkillCard(props) {
       const { skill, category, categories, tone, busy } = props;
@@ -823,6 +1465,15 @@ window.__ModuleLoader__.load({
                 onChange: (event) => props.onCategory(String(event.target.value))
               }, categories.map((item) => h("option", { key: item.id, value: item.id }, item.name)))
             ),
+            h("button", {
+              type: "button",
+              className: "skh-card-tool is-edit",
+              disabled: busy || !skill.editable,
+              title: skill.editable ? `\u7F16\u8F91\u300C${skill.title}\u300D\u7684 SKILL.md \u6587\u4EF6` : skill.editBlockedReason || "\u8FD9\u4E2A\u6280\u80FD\u4E0D\u80FD\u5728\u6280\u80FD\u4E2D\u5FC3\u7F16\u8F91\u3002",
+              "aria-label": `\u7F16\u8F91\u300C${skill.title}\u300D`,
+              "data-skh-action": "edit",
+              onClick: props.onEdit
+            }, h(Icon, { name: "pencil", size: 13 }), "\u7F16\u8F91"),
             h(
               "button",
               { type: "button", className: "skh-card-tool", disabled: busy || !props.canMoveUp, title: props.canMoveUp ? `\u4E0A\u79FB\u300C${skill.title}\u300D` : "\u5DF2\u7ECF\u662F\u5F53\u524D\u5206\u7C7B\u7684\u7B2C\u4E00\u9879", "aria-label": `\u4E0A\u79FB\u300C${skill.title}\u300D`, "data-skh-action": "up", onClick: () => props.onMove(-1) },
@@ -919,6 +1570,82 @@ window.__ModuleLoader__.load({
 .skh-card-tool.is-danger:hover:not(:disabled){background:rgba(217,72,95,.1);color:var(--skh-danger)}
 .skh-card-tool.is-restore{margin-left:auto;color:var(--skh-cat);border-color:var(--skh-cat);background:var(--skh-bg)}
 .skh-card-tool.is-restore:hover:not(:disabled){background:var(--skh-cat-soft);color:var(--skh-cat)}
+.skh-card-tool.is-edit{color:var(--skh-accent)}
+.skh-card-tool.is-edit:hover:not(:disabled){background:var(--skh-accent-soft);color:var(--skh-accent)}
+.skh-editor{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
+.skh-editor-head{display:flex;align-items:center;gap:10px;padding:14px 16px 13px;border-bottom:1px solid var(--skh-border);background:var(--skh-bg);flex:none;min-width:0}
+.skh-editor-back{flex:none}
+.skh-editor-title{display:flex;flex-direction:column;min-width:0;flex:1 1 auto;line-height:1.3}
+.skh-editor-title strong{font-size:14.5px;font-weight:700;color:var(--skh-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skh-editor-title small{margin-top:4px;font-family:var(--skh-mono);font-size:10.5px;color:var(--skh-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skh-editor-actions{display:flex;align-items:center;gap:8px;flex:none}
+.skh-editor-main{flex:1;min-height:0;display:flex;flex-direction:row;gap:0;padding:0;overflow:hidden}
+.skh-editor-files{width:218px;flex:none;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--skh-border);background:var(--skh-soft)}
+.skh-editor-files-head{display:flex;align-items:center;gap:6px;padding:12px 12px 8px;font-size:11.5px;color:var(--skh-text2);flex:none}
+.skh-editor-files-head strong{font-weight:700}
+.skh-editor-files-head span{margin-left:auto;font-size:10.5px;color:var(--skh-muted);white-space:nowrap}
+.skh-editor-tree{flex:1;min-height:0;overflow:auto;padding:2px 6px 8px}
+.skh-tree-row{display:flex;align-items:center;gap:6px;width:100%;height:28px;border:0;border-radius:7px;background:transparent;color:var(--skh-text2);font-size:12px;text-align:left;white-space:nowrap;flex:none;min-width:0}
+.skh-tree-row.is-dir{color:var(--skh-muted);font-weight:600;padding-right:8px}
+.skh-tree-row.is-file{cursor:pointer;padding-right:8px}
+.skh-tree-row.is-file:hover:not(:disabled){background:var(--skh-hover);color:var(--skh-text)}
+.skh-tree-row.is-active{background:var(--skh-accent-soft);color:var(--skh-accent);font-weight:700;cursor:default}
+.skh-tree-row:disabled:not(.is-active){opacity:.5;cursor:default}
+.skh-tree-row .skh-svg{flex:none}
+.skh-tree-label{overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+.skh-tree-badge{margin-left:auto;flex:none;font-style:normal;font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:var(--skh-accent-soft);color:var(--skh-accent)}
+.skh-tree-lock{flex:none;font-size:9.5px;color:var(--skh-muted)}
+.skh-editor-files-note{flex:none;padding:8px 12px;font-size:10.5px;line-height:1.55;color:var(--skh-muted);border-top:1px solid var(--skh-border)}
+.skh-editor-work{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;gap:9px;padding:12px 16px 14px;overflow:hidden}
+.skh-form{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:13px;padding-right:3px}
+.skh-field{display:flex;flex-direction:column;gap:6px;flex:none}
+.skh-field-body{flex:1 1 auto;min-height:260px}
+.skh-field-head{display:flex;align-items:center;gap:8px;min-height:24px}
+.skh-field-label{font-size:12.5px;font-weight:700;color:var(--skh-text)}
+.skh-form-meta{margin-left:auto;font-size:10.5px;color:var(--skh-muted);white-space:nowrap}
+.skh-mini-btn{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;border:1px solid var(--skh-border);border-radius:8px;background:var(--skh-bg);color:var(--skh-accent);font-size:11px;font-weight:650;white-space:nowrap;cursor:pointer;flex:none;transition:border-color .13s,background .13s,color .13s}
+.skh-mini-btn:hover:not(:disabled){border-color:var(--skh-accent);background:var(--skh-accent-soft)}
+.skh-mini-btn:disabled{opacity:.45;cursor:default}
+.skh-input{width:100%;margin:0;padding:9px 11px;border:1px solid var(--skh-border);border-radius:10px;background:var(--skh-soft);color:var(--skh-text);font-family:inherit;font-size:12.5px;line-height:1.65;outline:0;resize:vertical;transition:border-color .15s,box-shadow .15s,background .15s}
+.skh-input:focus{border-color:var(--skh-accent);background:var(--skh-bg);box-shadow:0 0 0 3px var(--skh-accent-soft)}
+.skh-input:disabled{opacity:.62;cursor:default}
+.skh-desc-input{min-height:86px}
+.skh-body-input{flex:1 1 auto;min-height:240px;resize:none;font-family:var(--skh-mono);font-size:12.3px;line-height:1.75;white-space:pre-wrap;overflow:auto}
+.skh-field-hint{font-size:11px;line-height:1.55;color:var(--skh-muted)}
+.skh-field-warn{flex:none;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:9px;background:rgba(217,72,95,.08);color:var(--skh-danger);font-size:11.5px;font-weight:650}
+.skh-invoke-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.skh-toggle-card{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid var(--skh-border);border-radius:10px;background:var(--skh-soft);cursor:pointer;transition:border-color .13s,background .13s}
+.skh-toggle-card.is-on{border-color:rgba(79,107,240,.32);background:var(--skh-accent-soft)}
+.skh-toggle-card input{margin:2px 0 0;accent-color:var(--skh-accent);flex:none}
+.skh-toggle-text{display:flex;flex-direction:column;gap:3px;min-width:0}
+.skh-toggle-text strong{font-size:12px;color:var(--skh-text)}
+.skh-toggle-text small{font-size:10.8px;line-height:1.55;color:var(--skh-muted)}
+.skh-other-fields{flex:none;border:1px solid var(--skh-border);border-radius:10px;background:var(--skh-soft);padding:8px 10px}
+.skh-other-fields summary{cursor:pointer;font-size:11.5px;font-weight:650;color:var(--skh-text2)}
+.skh-other-row{display:flex;gap:8px;align-items:baseline;padding-top:6px;font-size:11px;color:var(--skh-muted);line-height:1.55}
+.skh-other-row code{font-family:var(--skh-mono);font-size:10.5px;color:var(--skh-accent);flex:none}
+.skh-other-row span{word-break:break-all}
+.skh-mode-switch{display:flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--skh-soft);border:1px solid var(--skh-border);flex:none}
+.skh-mode-btn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 9px;border:0;border-radius:7px;background:transparent;color:var(--skh-muted);font-size:11.5px;font-weight:650;cursor:pointer;white-space:nowrap}
+.skh-mode-btn.is-active{background:var(--skh-bg);color:var(--skh-accent);box-shadow:0 1px 3px rgba(20,25,50,.12)}
+.skh-mode-btn:disabled:not(.is-active){opacity:.42;cursor:default}
+.skh-raw-toolbar{display:flex;align-items:center;gap:8px;flex:none;min-height:26px}
+.skh-raw-file{display:inline-flex;align-items:center;gap:5px;font-family:var(--skh-mono);font-size:11px;color:var(--skh-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.skh-raw-toolbar .skh-mini-btn{margin-left:auto}
+.skh-editor-hint{flex:none;font-size:11.5px;line-height:1.65;color:var(--skh-muted)}
+.skh-editor-hint code{font-family:var(--skh-mono);font-size:10.8px;padding:1px 4px;border-radius:4px;background:var(--skh-accent-soft);color:var(--skh-accent);font-weight:600}
+.skh-editor-alert{flex:none;display:flex;align-items:flex-start;gap:7px;padding:8px 11px;border-radius:10px;background:rgba(217,72,95,.09);color:var(--skh-danger);font-size:12px;line-height:1.6;font-weight:600}
+.skh-editor-alert .skh-svg{margin-top:2px}
+.skh-editor-confirm{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 11px;border-radius:10px;background:rgba(217,138,11,.12);color:#9a5b00;font-size:12px;line-height:1.5;font-weight:600}
+.skh-editor-confirm-actions{display:flex;align-items:center;gap:6px;flex:none}
+.skh-editor-confirm .skh-btn{height:28px;padding:0 10px;font-size:11.5px}
+.skh-editor-text{flex:1 1 auto;min-height:0;width:100%;resize:none;margin:0;padding:13px 15px;border:1px solid var(--skh-border);border-radius:12px;background:var(--skh-soft);color:var(--skh-text);font-family:var(--skh-mono);font-size:12.5px;line-height:1.75;tab-size:2;outline:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;transition:border-color .15s,box-shadow .15s,background .15s}
+.skh-editor-text:focus{border-color:var(--skh-accent);background:var(--skh-bg);box-shadow:0 0 0 3px var(--skh-accent-soft)}
+.skh-editor-text:disabled{opacity:.62;cursor:default}
+.skh-editor-status{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px;font-size:11px;color:var(--skh-muted)}
+.skh-editor-status .is-dirty{color:#a86300;font-weight:650}
+.skh-btn-danger{border-color:rgba(217,72,95,.3);color:var(--skh-danger);background:var(--skh-bg)}
+.skh-btn-danger:hover:not(:disabled){border-color:var(--skh-danger);background:rgba(217,72,95,.1);color:var(--skh-danger)}
 .skh-removed-note{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--skh-muted);white-space:nowrap}
 .skh-center{flex:1}
 .skh-p-aside{display:flex;flex-direction:column;gap:3px;padding:15px 10px 12px;background:var(--skh-soft);border-right:1px solid var(--skh-border);overflow-y:auto;min-height:0}
@@ -1015,6 +1742,17 @@ window.__ModuleLoader__.load({
   .skh-card-manage{gap:3px;padding:6px 7px 6px 10px}
   .skh-card-tool{padding:0 6px}
   .skh-inline-field>span{display:none}
+  .skh-editor-head{gap:7px;padding:11px 12px;flex-wrap:wrap}
+  .skh-editor-back{padding:0 9px}
+  .skh-editor-title{flex:1 1 120px}
+  .skh-mode-switch{order:6}
+  .skh-editor-main{flex-direction:column;padding:0}
+  .skh-editor-files{width:auto;max-height:132px;border-right:0;border-bottom:1px solid var(--skh-border)}
+  .skh-editor-files-head{padding:8px 10px 4px}
+  .skh-editor-files-note{display:none}
+  .skh-editor-tree{max-height:78px;padding:2px 5px 6px}
+  .skh-editor-work{padding:9px 10px 10px}
+  .skh-invoke-grid{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){
   .skh-picker,.skh-toast{animation:none}

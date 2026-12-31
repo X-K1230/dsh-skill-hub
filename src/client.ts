@@ -1,4 +1,4 @@
-import type { Catalog, CatalogCategory, ComposerActions, HubStateView, SkillKind, SkillTagInfo, SkillView, UsageEntry } from "./types.js";
+import type { Catalog, CatalogCategory, ComposerActions, HubStateView, SavedSkillDocument, SkillDocument, SkillDraftFields, SkillEditorMeta, SkillFileEntry, SkillKind, SkillOtherField, SkillTagInfo, SkillTranslationResult, SkillView, UsageEntry } from "./types.js";
 
 declare global {
   interface Window {
@@ -7,11 +7,24 @@ declare global {
 }
 
 interface Toast { id: number; message: string; type: string }
-interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number }
+type EditorTranslateField = "description" | "whenToUse" | "body" | "content";
+interface EditorSession {
+  name: string; title: string; command: string; path: string; root: string | null; files: SkillFileEntry[]; filesTruncated: boolean;
+  main: boolean; file: string; revision: string; content: string; original: string;
+  mode: "structured" | "raw"; metadata: SkillDraftFields | null; originalMeta: SkillDraftFields | null; otherFields: SkillOtherField[];
+  loading: boolean; saving: boolean; translating: EditorTranslateField | null; loadError: string | null; saveError: string | null;
+  confirmLeave: boolean; confirmSwitchFile: string | null;
+}
+interface EditorHandlers {
+  onBack: () => void; onRetry: () => void; onChangeContent: (content: string) => void; onMetaChange: (patch: Partial<SkillDraftFields>) => void;
+  onModeChange: (mode: "structured" | "raw") => void; onTranslate: (field: EditorTranslateField) => void; onSelectFile: (file: string) => void;
+  onSave: () => void; onContinue: () => void; onDiscard: () => void;
+}
+interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number; editor: EditorSession | null }
 type CommandHit = { start: number; end: number };
 type Tone = { color: string; soft: string };
 interface PanelPosition { left: number; bottom: number; width: number; height: number }
-interface SkillCardProps { skill: SkillView; category: CatalogCategory; categories: CatalogCategory[]; tone: Tone; busy: boolean; canMoveUp: boolean; canMoveDown: boolean; onPick: () => void; onMove: (direction: -1 | 1) => void; onCategory: (categoryId: string) => void; onRemove: () => void; onRestore: () => void }
+interface SkillCardProps { skill: SkillView; category: CatalogCategory; categories: CatalogCategory[]; tone: Tone; busy: boolean; canMoveUp: boolean; canMoveDown: boolean; onPick: () => void; onEdit: () => void; onMove: (direction: -1 | 1) => void; onCategory: (categoryId: string) => void; onRemove: () => void; onRestore: () => void }
 interface BrowseTag extends SkillTagInfo { count: number; total: number }
 interface SkillGroupView { category: CatalogCategory; items: SkillView[] }
 interface BrowseModel {
@@ -51,10 +64,12 @@ window.__ModuleLoader__.load({
       draft: "",
       composerActions: null,
       lastLoadedAt: 0,
+      editor: null,
     };
     const listeners = new Set<() => void>();
     let toastTimer: ReturnType<typeof setTimeout> | undefined;
     let loadSeq = 0;
+    let editorSeq = 0;
     let currentLoad: Promise<Catalog | null> | null = null;
 
     function emit() {
@@ -135,13 +150,305 @@ window.__ModuleLoader__.load({
       G.activeTag = "all";
       G.query = "";
       G.toast = null;
+      G.editor = null;
+      editorSeq += 1;
       emit();
     }
 
     function closePicker() {
+      editorSeq += 1;
+      G.editor = null;
       if (!G.picker) return;
       G.picker = false;
       emit();
+    }
+
+    function draftFromMeta(meta: SkillEditorMeta | SkillDraftFields): SkillDraftFields {
+      return { description: meta.description, whenToUse: meta.whenToUse, modelInvocable: meta.modelInvocable, userInvocable: meta.userInvocable, body: meta.body };
+    }
+
+    function draftEqual(left: SkillDraftFields | null | undefined, right: SkillDraftFields | null | undefined): boolean {
+      return Boolean(left && right && left.description === right.description && left.whenToUse === right.whenToUse
+        && left.modelInvocable === right.modelInvocable && left.userInvocable === right.userInvocable && left.body === right.body);
+    }
+
+    function editorDirty(session: EditorSession | null | undefined): boolean {
+      if (!session || session.loading || session.saving || session.loadError) return false;
+      if (session.main && session.mode === "structured" && session.metadata) return !draftEqual(session.metadata, session.originalMeta);
+      return session.content !== session.original;
+    }
+
+    function editorBusy(session: EditorSession | null | undefined): boolean {
+      return Boolean(session && (session.saving || Boolean(session.translating)));
+    }
+
+    function requestClosePicker(): void {
+      const session = G.editor;
+      if (session) {
+        if (editorBusy(session)) return;
+        if (editorDirty(session)) {
+          if (!session.confirmLeave) { session.confirmLeave = true; session.confirmSwitchFile = null; emit(); }
+          return;
+        }
+      }
+      closePicker();
+    }
+
+    function requestLeaveEditor(): void {
+      const session = G.editor;
+      if (!session) return;
+      if (editorBusy(session)) return;
+      if (editorDirty(session)) {
+        session.confirmLeave = true;
+        session.confirmSwitchFile = null;
+        emit();
+        return;
+      }
+      editorSeq += 1;
+      G.editor = null;
+      emit();
+    }
+
+    function continueEditing(): void {
+      const session = G.editor;
+      if (!session) return;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+    }
+
+    function discardEditing(): void {
+      const session = G.editor;
+      if (!session || editorBusy(session)) return;
+      const switchTo = session.confirmSwitchFile;
+      if (switchTo) {
+        session.confirmLeave = false;
+        session.confirmSwitchFile = null;
+        beginLoadEditorFile(session, switchTo);
+        return;
+      }
+      editorSeq += 1;
+      G.editor = null;
+      emit();
+    }
+
+    function applyEditorDocument(session: EditorSession, document: SkillDocument): void {
+      session.path = document.path;
+      session.root = document.root ?? null;
+      session.files = Array.isArray(document.files) ? document.files : [];
+      session.filesTruncated = Boolean(document.filesTruncated);
+      session.main = document.main !== false;
+      session.file = document.file || (session.main ? "SKILL.md" : "");
+      session.revision = document.revision;
+      session.content = document.content;
+      session.original = document.content;
+      session.metadata = null;
+      session.originalMeta = null;
+      session.otherFields = [];
+      session.mode = "raw";
+      if (session.main && document.metadata) {
+        const draft = draftFromMeta(document.metadata);
+        session.metadata = { ...draft };
+        session.originalMeta = { ...draft };
+        session.otherFields = Array.isArray(document.metadata.otherFields) ? document.metadata.otherFields : [];
+        session.mode = "structured";
+      }
+      session.loading = false;
+      session.loadError = null;
+      session.saveError = null;
+      session.translating = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+    }
+
+    async function loadEditorDocument(seq: number, name: string, file?: string): Promise<void> {
+      try {
+        const cwd = G.cwd;
+        const payload: Record<string, unknown> = { name };
+        if (cwd) payload.cwd = cwd;
+        if (file) payload.file = file;
+        const raw = await api("/skill/read", payload);
+        if (seq !== editorSeq || !G.editor || G.editor.name !== name) return;
+        applyEditorDocument(G.editor, raw as SkillDocument);
+        emit();
+      } catch (err) {
+        if (seq !== editorSeq || !G.editor || G.editor.name !== name) return;
+        G.editor.loading = false;
+        G.editor.loadError = err instanceof Error ? err.message : String(err);
+        emit();
+      }
+    }
+
+    function beginLoadEditorFile(session: EditorSession, file: string, targetMain?: boolean): void {
+      const seq = ++editorSeq;
+      const isMain = targetMain ?? session.files.some(item => item.type === "file" && item.main && item.path === file);
+      session.loading = true;
+      session.loadError = null;
+      session.saveError = null;
+      session.translating = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      session.path = "";
+      session.content = "";
+      session.original = "";
+      session.revision = "";
+      session.metadata = null;
+      session.originalMeta = null;
+      session.otherFields = [];
+      session.mode = "raw";
+      session.main = isMain;
+      session.file = file;
+      emit();
+      void loadEditorDocument(seq, session.name, isMain ? undefined : file);
+    }
+
+    function openEditor(skill: SkillView): void {
+      if (!skill.editable) { notify(skill.editBlockedReason || "这个技能不能在技能中心编辑。", "error"); return; }
+      const seq = ++editorSeq;
+      G.editor = {
+        name: skill.name, title: skill.title, command: skill.command, path: "", root: null, files: [], filesTruncated: false,
+        main: true, file: "SKILL.md", revision: "", content: "", original: "", mode: "raw", metadata: null, originalMeta: null, otherFields: [],
+        loading: true, saving: false, translating: null, loadError: null, saveError: null, confirmLeave: false, confirmSwitchFile: null,
+      };
+      G.toast = null;
+      emit();
+      void loadEditorDocument(seq, skill.name);
+    }
+
+    function retryEditor(): void {
+      const session = G.editor;
+      if (!session || editorBusy(session)) return;
+      beginLoadEditorFile(session, session.file, session.main);
+    }
+
+    function changeEditorContent(content: string): void {
+      const session = G.editor;
+      if (!session || editorBusy(session) || session.loading || session.loadError) return;
+      session.content = content;
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+    }
+
+    function changeEditorMeta(patch: Partial<SkillDraftFields>): void {
+      const session = G.editor;
+      if (!session || !session.metadata || editorBusy(session) || session.loading || session.loadError) return;
+      session.metadata = { ...session.metadata, ...patch };
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+    }
+
+    function changeEditorMode(mode: "structured" | "raw"): void {
+      const session = G.editor;
+      if (!session || !session.main || !session.metadata || session.mode === mode || session.loading || editorBusy(session) || session.loadError || editorDirty(session)) return;
+      session.mode = mode;
+      session.saveError = null;
+      emit();
+    }
+
+    function selectEditorFile(file: string): void {
+      const session = G.editor;
+      if (!session || session.loading || editorBusy(session) || session.loadError || file === session.file) return;
+      const entry = session.files.find(item => item.type === "file" && item.path === file);
+      if (!entry || !entry.editable) return;
+      if (editorDirty(session)) {
+        session.confirmSwitchFile = file;
+        session.confirmLeave = false;
+        emit();
+        return;
+      }
+      beginLoadEditorFile(session, file);
+    }
+
+    async function translateEditorField(field: EditorTranslateField): Promise<void> {
+      const session = G.editor;
+      if (!session || session.loading || editorBusy(session) || session.loadError) return;
+      let text = "";
+      if (field === "content") text = session.content;
+      else if (session.main && session.mode === "structured" && session.metadata) text = session.metadata[field];
+      if (!text.trim()) { notify("没有可翻译的内容", "error"); return; }
+      if (text.length > 50000) { notify("要翻译的内容超过 50000 字符，请分段翻译", "error"); return; }
+      session.translating = field;
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+      try {
+        const raw = await api("/skill/translate", { text, targetLanguage: "zh-CN" });
+        if (G.editor !== session || session.translating !== field) return;
+        const result = raw as SkillTranslationResult;
+        if (field === "content") session.content = result.text;
+        else if (session.metadata) session.metadata = { ...session.metadata, [field]: result.text };
+        session.translating = null;
+        const labels: Record<EditorTranslateField, string> = { description: "技能描述", whenToUse: "补充适用时机", body: "指令正文", content: "当前文件" };
+        notify(`${labels[field]}已译成简体中文，请检查后保存`);
+        emit();
+      } catch (err) {
+        if (G.editor !== session) return;
+        session.translating = null;
+        session.saveError = err instanceof Error ? err.message : String(err);
+        emit();
+      }
+    }
+
+    async function saveEditor(): Promise<void> {
+      const session = G.editor;
+      if (!session || editorBusy(session) || session.loading || session.loadError || !editorDirty(session)) return;
+      const targetName = session.name;
+      session.saving = true;
+      session.saveError = null;
+      session.confirmLeave = false;
+      session.confirmSwitchFile = null;
+      emit();
+      try {
+        const payload: Record<string, unknown> = { name: targetName, baseRevision: session.revision };
+        if (G.cwd) payload.cwd = G.cwd;
+        if (session.main) {
+          payload.file = session.file;
+          if (session.mode === "structured" && session.metadata) payload.structured = session.metadata;
+          else payload.content = session.content;
+        } else {
+          payload.file = session.file;
+          payload.content = session.content;
+        }
+        const raw = await api("/skill/save", payload);
+        const saved = raw as SavedSkillDocument;
+        if (G.editor !== session) return;
+        session.content = saved.content;
+        session.original = saved.content;
+        session.revision = saved.revision;
+        if (saved.file) session.file = saved.file;
+        if (session.main) {
+          if (saved.metadata) {
+            const draft = draftFromMeta(saved.metadata);
+            session.metadata = { ...draft };
+            session.originalMeta = { ...draft };
+            session.otherFields = Array.isArray(saved.metadata.otherFields) ? saved.metadata.otherFields : [];
+          } else {
+            session.metadata = null;
+            session.originalMeta = null;
+            session.otherFields = [];
+            session.mode = "raw";
+          }
+        }
+        session.saving = false;
+        session.saveError = null;
+        const target = G.catalog ? G.catalog.skills.find((item) => item.name === targetName) : undefined;
+        if (target && session.main && saved.summary !== undefined && saved.userInvocable !== undefined && saved.modelInvocable !== undefined) {
+          target.summary = saved.summary;
+          target.userInvocable = saved.userInvocable;
+          target.modelInvocable = saved.modelInvocable;
+        }
+        notify(`已保存「${session.title}」`);
+      } catch (err) {
+        if (G.editor !== session) return;
+        session.saving = false;
+        session.saveError = err instanceof Error ? err.message : String(err);
+        emit();
+      }
     }
 
     function commandHits(draft: unknown, name: string): CommandHit[] {
@@ -234,6 +541,8 @@ window.__ModuleLoader__.load({
           target.lastUsedAt = usage.lastUsedAt;
         }
         emit();
+        // 用量参与默认排序；只改计数不重排会让界面顺序与服务端错位，下一次“上移/下移”带着旧邻居去交换就会跳错位置。
+        void reloadCatalog({ force: true });
       }).catch(() => { /* 计数失败不影响已完成的插入 */ });
     }
 
@@ -252,11 +561,15 @@ window.__ModuleLoader__.load({
       palette: '<path d="M12 3a9 9 0 1 0 0 18c1.4 0 2.1-.8 2.1-1.8 0-.8-.5-1.2-.5-2 0-1 .8-1.7 2-1.7h1.8c2 0 3.6-1.3 3.6-3.8C21 6.8 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/>',
       play: '<rect x="3" y="4" width="18" height="15" rx="3"/><path d="m10 8 5 3.5-5 3.5z"/><path d="M8 22h8"/>',
       file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h6"/>',
+      folder: '<path d="M3 6.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+      languages: '<path d="M4 5h8M8 3v2M11.5 5c-.7 3.2-2.8 6-6 7.5M6.5 8.5c1.2 1.7 2.7 2.9 4.5 3.5M12.5 20l4-10 4 10M14.2 16.5h4.6"/>',
       sparkles: '<path d="m12 3 1.8 4.8L18 9.5l-4.2 1.9L12 16l-1.8-4.6L6 9.5l4.2-1.7z"/><path d="m19 14 .8 2.1L22 17l-2.2.9L19 20.5l-.8-2.6L16 17l2.2-.9zM5 15l.7 1.6L7.5 17l-1.8.7L5 19.5l-.7-1.8L2.5 17l1.8-.4z"/>',
       plug: '<path d="m9 2 1 6M15 2l-1 6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
       box: '<path d="m12 2.5 8.5 4.7v9.6L12 21.5l-8.5-4.7V7.2z"/><path d="m3.5 7.2 8.5 4.8 8.5-4.8M12 12v9.5"/>',
       clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
       plus: '<path d="M12 5v14M5 12h14"/>',
+      pencil: '<path d="M4 20h4l10.5-10.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="m14.5 6.5 3 3"/>',
+      back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
       trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 10v7M14 10v7"/>',
       up: '<path d="m6 14 6-6 6 6"/>',
       down: '<path d="m6 10 6 6 6-6"/>',
@@ -341,7 +654,7 @@ window.__ModuleLoader__.load({
         onClick: (event: any) => {
           event.preventDefault();
           event.stopPropagation();
-          if (G.picker) closePicker(); else openPicker();
+          if (G.picker) requestClosePicker(); else openPicker();
         },
       },
         h(Icon, { name: "hub", size: 15, weight: 1.9 }),
@@ -353,11 +666,12 @@ window.__ModuleLoader__.load({
     // ---------- 浏览面板 ----------
     const KIND_TAGS: Record<SkillKind, SkillTagInfo> = {
       poteto: { id: "poteto", label: "土豆工作法", color: "#7558e8", soft: "rgba(117,88,232,.11)" },
-      builtin: { id: "builtin", label: "DSH 自带", color: "#2563c9", soft: "rgba(37,99,201,.1)" },
+      matt: { id: "matt", label: "Matt Pocock", color: "#2563c9", soft: "rgba(37,99,201,.1)" },
+      builtin: { id: "builtin", label: "DSH 自带", color: "#475569", soft: "rgba(71,85,105,.1)" },
       installed: { id: "installed", label: "已装扩展", color: "#0f8a72", soft: "rgba(15,138,114,.1)" },
     };
-    const KIND_TAG_ORDER: SkillKind[] = ["poteto", "builtin", "installed"];
-    function isKindTag(value: string): value is SkillKind { return value === "poteto" || value === "builtin" || value === "installed"; }
+    const KIND_TAG_ORDER: SkillKind[] = ["poteto", "matt", "builtin", "installed"];
+    function isKindTag(value: string): value is SkillKind { return value === "poteto" || value === "matt" || value === "builtin" || value === "installed"; }
 
     function swapItems<T>(items: readonly T[], from: number, to: number): T[] {
       const next = [...items];
@@ -462,11 +776,15 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false);
       useEffect(() => {
         if (!open) return undefined;
-        const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); closePicker(); } };
+        const onKey = (event: KeyboardEvent) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          if (G.editor) requestLeaveEditor(); else closePicker();
+        };
         const onDown = (event: MouseEvent) => {
           const target = event.target as Element | null;
           if (target && target.closest && (target.closest("[data-dsh-skill-hub-picker]") || target.closest("[data-dsh-skill-hub-entry]"))) return;
-          closePicker();
+          requestClosePicker();
         };
         document.addEventListener("keydown", onKey, true);
         document.addEventListener("pointerdown", onDown, true);
@@ -476,6 +794,28 @@ window.__ModuleLoader__.load({
         };
       }, [open]);
       if (!open) return null;
+      if (g.editor) {
+        const editorPanel = h("div", {
+          className: "skh-root skh-picker skh-editor-panel", role: "dialog", "aria-label": "编辑技能", "aria-modal": "true",
+          "data-dsh-skill-hub-picker": "", "data-dsh-skill-hub-editor": "",
+          style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 0, bottom: 0, width: 900, height: 640, visibility: "hidden" },
+        },
+          h(SkillEditor, {
+            session: g.editor,
+            onBack: requestLeaveEditor,
+            onRetry: retryEditor,
+            onChangeContent: changeEditorContent,
+            onMetaChange: changeEditorMeta,
+            onModeChange: changeEditorMode,
+            onTranslate: (field: EditorTranslateField) => { void translateEditorField(field); },
+            onSelectFile: selectEditorFile,
+            onSave: () => { void saveEditor(); },
+            onContinue: continueEditing,
+            onDiscard: discardEditing,
+          }),
+          h(Toast, null));
+        return h(Portal, null, editorPanel);
+      }
 
       const catalog = g.catalog;
       const { categories, visible, hiddenSkills, hiddenCount, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible } = browseModel(catalog, g);
@@ -515,7 +855,7 @@ window.__ModuleLoader__.load({
             onChange: (event: any) => { G.query = (event.target as HTMLInputElement).value; emit(); },
           }),
           g.query ? h("button", { type: "button", className: "skh-search-clear", "aria-label": "清空搜索", onClick: () => { G.query = ""; emit(); } }, h(Icon, { name: "x", size: 13 })) : null),
-        h("button", { type: "button", className: "skh-iconbtn skh-picker-close", "aria-label": "关闭技能中心", onClick: closePicker }, h(Icon, { name: "x", size: 17 })));
+        h("button", { type: "button", className: "skh-iconbtn skh-picker-close", "aria-label": "关闭技能中心", onClick: requestClosePicker }, h(Icon, { name: "x", size: 17 })));
 
       let tagbar: any = null;
       if (catalog && !g.showHidden) {
@@ -625,9 +965,10 @@ window.__ModuleLoader__.load({
                 const skillTone = toneFor(catalog, skill.categoryId);
                 const label = skill.title;
                 return h(SkillCard, {
-                  key: skill.name, skill, category: group.category, categories: catalog.categories, tone: skillTone, busy,
+                  key: skill.name, skill, category: group.category, categories: catalog.categories, tone: skillTone, busy: busy || g.loading,
                   canMoveUp: index > 0, canMoveDown: index < group.items.length - 1,
                   onPick: () => chooseSkill(skill),
+                  onEdit: () => openEditor(skill),
                   onMove: (direction: -1 | 1) => {
                     const neighbor = group.items[index + direction];
                     if (neighbor) void runAction("move:" + skill.name, "/skill/reorder", { name: skill.name, target: neighbor.name });
@@ -658,6 +999,196 @@ window.__ModuleLoader__.load({
         style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 0, bottom: 0, width: 900, height: 640, visibility: "hidden" },
       }, header, tagbar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body), h(Toast, null));
       return h(Portal, null, panel);
+    }
+
+    interface EditorTreeNode { name: string; path: string; directory: boolean; file?: SkillFileEntry; children: EditorTreeNode[]; }
+
+    function buildEditorTree(files: SkillFileEntry[]): EditorTreeNode[] {
+      const roots: EditorTreeNode[] = [];
+      const directories = new Map<string, EditorTreeNode>();
+      const ensureDirectory = (directoryPath: string): EditorTreeNode => {
+        const existing = directories.get(directoryPath);
+        if (existing) return existing;
+        const name = directoryPath.split("/").pop() || directoryPath;
+        const node: EditorTreeNode = { name, path: directoryPath, directory: true, children: [] };
+        directories.set(directoryPath, node);
+        const parentPath = directoryPath.includes("/") ? directoryPath.slice(0, directoryPath.lastIndexOf("/")) : "";
+        (parentPath ? ensureDirectory(parentPath).children : roots).push(node);
+        return node;
+      };
+      for (const entry of files) {
+        if (entry.type === "directory") { ensureDirectory(entry.path); continue; }
+        const node: EditorTreeNode = { name: entry.path.split("/").pop() || entry.path, path: entry.path, directory: false, file: entry, children: [] };
+        const parentPath = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
+        (parentPath ? ensureDirectory(parentPath).children : roots).push(node);
+      }
+      const order = (nodes: EditorTreeNode[]): void => {
+        nodes.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, "en"));
+        for (const node of nodes) if (node.directory) order(node.children);
+      };
+      order(roots);
+      return roots;
+    }
+
+    function formatFileSize(bytes: number): string {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+      return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    }
+
+    function editorFileIcon(filePath: string): string {
+      const lower = filePath.toLowerCase();
+      if (/\.(md|markdown|mdx|txt|rst)$/.test(lower)) return "file";
+      if (/\.(js|ts|tsx|jsx|mjs|cjs|py|sh|bash|ps1|go|rs|java|rb|php|css|html|xml|sql)$/.test(lower)) return "code";
+      if (/\.(json|ya?ml|toml|ini|env)$/.test(lower)) return "sliders";
+      return "file";
+    }
+
+    function editorProseFile(filePath: string): boolean {
+      return /\.(md|markdown|mdx|txt|rst)$/i.test(filePath);
+    }
+
+    function SkillEditor(props: { session: EditorSession } & EditorHandlers) {
+      const s = props.session;
+      const dirty = editorDirty(s);
+      const busy = editorBusy(s);
+      const structuredMeta = s.main && s.mode === "structured" ? s.metadata : null;
+      const descriptionLength = structuredMeta ? [...structuredMeta.description.trim()].length : 0;
+      const whenLength = structuredMeta ? [...structuredMeta.whenToUse.trim()].length : 0;
+      const descriptionProblem = structuredMeta ? (!structuredMeta.description.trim() ? "技能描述不能为空。" : descriptionLength > 1024 ? "技能描述不能超过 1024 个字符。" : null) : null;
+      const whenProblem = structuredMeta && whenLength > 1024 ? "补充适用时机不能超过 1024 个字符。" : null;
+      const invocationProblem = structuredMeta && !structuredMeta.modelInvocable && !structuredMeta.userInvocable ? "至少要保留一种调用方式。" : null;
+      const validationProblem = descriptionProblem || whenProblem || invocationProblem;
+      const canSave = dirty && !busy && !s.loading && !validationProblem;
+      const rootName = s.root ? s.root.split(/[\\/]/).filter(Boolean).pop() || s.root : null;
+      const activeLabel = s.main ? s.file : s.file;
+      const fileCount = s.files.filter(item => item.type === "file").length;
+      const modeSwitch = s.main && s.metadata ? h("div", { className: "skh-mode-switch", role: "tablist", "aria-label": "编辑模式" },
+        h("button", { type: "button", role: "tab", "aria-selected": s.mode === "structured", className: "skh-mode-btn" + (s.mode === "structured" ? " is-active" : ""), "data-skh-action": "mode-structured", disabled: busy || s.loading || (s.mode !== "structured" && dirty), title: s.mode !== "structured" && dirty ? "先保存或放弃当前修改再切换模式" : "按字段结构化编辑", onClick: () => props.onModeChange("structured") },
+          h(Icon, { name: "sliders", size: 13 }), "结构化"),
+        h("button", { type: "button", role: "tab", "aria-selected": s.mode === "raw", className: "skh-mode-btn" + (s.mode === "raw" ? " is-active" : ""), "data-skh-action": "mode-raw", disabled: busy || s.loading || (s.mode !== "raw" && dirty), title: s.mode !== "raw" && dirty ? "先保存或放弃当前修改再切换模式" : "直接编辑整个 Markdown 原文", onClick: () => props.onModeChange("raw") },
+          h(Icon, { name: "pencil", size: 13 }), "原文")) : null;
+      const head = h("div", { className: "skh-editor-head" },
+        h("button", { type: "button", className: "skh-btn skh-editor-back", disabled: busy || s.loading, title: "返回技能列表", "data-skh-action": "back", onClick: props.onBack },
+          h(Icon, { name: "back", size: 15 }), "返回技能"),
+        h("div", { className: "skh-editor-title" },
+          h("strong", null, `编辑「${s.title}」`),
+          h("small", { title: s.path || s.command }, s.path ? `${rootName ? rootName + "/" : ""}${s.file}` : s.command)),
+        modeSwitch,
+        h("div", { className: "skh-editor-actions" },
+          h("button", { type: "button", className: "skh-btn skh-btn-primary", disabled: !canSave, title: validationProblem || (dirty ? "保存到磁盘（Ctrl+S）" : "还没有修改"), "aria-label": `保存技能「${s.title}」`, "data-skh-action": "save", onClick: props.onSave },
+            h(Icon, { name: s.saving ? "clock" : "check", size: 15 }), s.saving ? "正在保存…" : "保存修改")));
+      if (s.loading) {
+        return h("div", { className: "skh-editor", "data-skh-editor": "" }, head,
+          h("div", { className: "skh-center skh-loading" }, h("div", { className: "skh-spinner" }), h("strong", null, "正在打开技能文件…"), h("span", null, "读取技能内容与文件结构")));
+      }
+      if (s.loadError) {
+        return h("div", { className: "skh-editor", "data-skh-editor": "" }, head,
+          h("div", { className: "skh-center skh-error" },
+            h("span", { className: "skh-error-icon" }, h(Icon, { name: "alert", size: 26 })),
+            h("strong", null, "暂时打不开这个技能"),
+            h("span", null, s.loadError),
+            h("button", { type: "button", className: "skh-btn", "data-skh-action": "retry", onClick: props.onRetry }, h(Icon, { name: "refresh", size: 15 }), "重新读取")));
+      }
+      const alert = s.saveError ? h("div", { className: "skh-editor-alert", role: "alert" }, h(Icon, { name: "alert", size: 15 }), h("span", null, s.saveError)) : null;
+      const confirming = s.confirmLeave || Boolean(s.confirmSwitchFile);
+      const confirm = confirming ? h("div", { className: "skh-editor-confirm", role: "alertdialog", "aria-label": "有未保存的修改" },
+        h("span", null, s.confirmSwitchFile ? `当前文件有未保存的修改，切换到「${s.confirmSwitchFile}」后会丢失。` : "有未保存的修改，放弃后会恢复为磁盘上的内容。"),
+        h("span", { className: "skh-editor-confirm-actions" },
+          h("button", { type: "button", className: "skh-btn", "data-skh-action": "continue", onClick: props.onContinue }, "继续编辑"),
+          h("button", { type: "button", className: "skh-btn skh-btn-danger", "data-skh-action": "discard", onClick: props.onDiscard }, s.confirmSwitchFile ? "放弃并切换" : "放弃修改"))) : null;
+      const translateButton = (field: EditorTranslateField, text: string, label: string) => h("button", {
+        type: "button", className: "skh-mini-btn", "data-skh-action": "translate-" + field, disabled: busy || !text.trim(),
+        title: `把${label}发送到翻译服务并替换为简体中文（不会自动保存）`, onClick: () => props.onTranslate(field),
+      }, h(Icon, { name: s.translating === field ? "clock" : "languages", size: 13 }), s.translating === field ? "正在翻译…" : "译成简体中文");
+      const renderTree = (nodes: EditorTreeNode[], depth: number): any[] => nodes.map(node => {
+        const paddingLeft = `${8 + depth * 13}px`;
+        if (node.directory) {
+          return h("div", { key: "d:" + node.path, className: "skh-tree-group" },
+            h("div", { className: "skh-tree-row is-dir", style: { paddingLeft } }, h(Icon, { name: "folder", size: 13 }), h("span", { className: "skh-tree-label", title: node.path }, node.name)),
+            renderTree(node.children, depth + 1));
+        }
+        const entry = node.file!;
+        const active = entry.path === s.file;
+        return h("button", {
+          key: "f:" + entry.path, type: "button", className: "skh-tree-row is-file" + (active ? " is-active" : "") + (entry.main ? " is-main" : ""), style: { paddingLeft },
+          disabled: busy || !entry.editable || active, title: entry.editable ? entry.path : (entry.reason || entry.path),
+          "data-skh-file": entry.path, "data-skh-action": "file", onClick: () => props.onSelectFile(entry.path),
+        }, h(Icon, { name: editorFileIcon(entry.path), size: 13 }), h("span", { className: "skh-tree-label" }, node.name), entry.main ? h("em", { className: "skh-tree-badge" }, "主") : null, entry.editable ? null : h("span", { className: "skh-tree-lock" }, "只读"));
+      });
+      const tree = h("aside", { className: "skh-editor-files", "data-skh-file-tree": "" },
+        h("div", { className: "skh-editor-files-head" }, h(Icon, { name: "folder", size: 14 }), h("strong", null, "技能文件"), h("span", null, `${fileCount} 个文件`)),
+        h("div", { className: "skh-editor-tree" }, renderTree(buildEditorTree(s.files), 0)),
+        s.filesTruncated ? h("div", { className: "skh-editor-files-note" }, "文件较多，只显示前 500 项。") : null,
+        h("div", { className: "skh-editor-files-note" }, "保存与翻译只作用于当前打开的文件。"));
+      let work: any;
+      const saveOnKey = (event: any): void => {
+        if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "s") {
+          event.preventDefault();
+          if (canSave) props.onSave();
+        }
+      };
+      if (structuredMeta) {
+        const bodyLines = structuredMeta.body ? structuredMeta.body.split(/\r?\n/).length : 0;
+        const fieldAlert = validationProblem && dirty ? h("div", { className: "skh-field-warn", role: "status" }, h(Icon, { name: "alert", size: 13 }), h("span", null, validationProblem)) : null;
+        work = h("div", { className: "skh-editor-work", "data-skh-editor-mode": "structured" },
+          alert, confirm, fieldAlert,
+          h("div", { className: "skh-form" },
+            h("section", { className: "skh-field", "data-skh-field": "description" },
+              h("div", { className: "skh-field-head" }, h("label", { className: "skh-field-label" }, "技能描述"), h("span", { className: "skh-form-meta" }, `${descriptionLength} / 1024`), translateButton("description", structuredMeta.description, "技能描述")),
+              h("textarea", { className: "skh-input skh-desc-input", rows: 4, value: structuredMeta.description, spellCheck: false, disabled: busy, "aria-label": "技能描述", "data-skh-meta-input": "description", onChange: (event: any) => props.onMetaChange({ description: String(event.target.value) }), onKeyDown: saveOnKey }),
+              h("small", { className: "skh-field-hint" }, "这是代理启动时唯一常驻加载的说明：用第三人称写清「做什么 + 什么时候用」，并带上用户会说的关键词。")),
+            h("section", { className: "skh-field", "data-skh-field": "whenToUse" },
+              h("div", { className: "skh-field-head" }, h("label", { className: "skh-field-label" }, "补充适用时机（可选）"), h("span", { className: "skh-form-meta" }, `${whenLength} / 1024`), translateButton("whenToUse", structuredMeta.whenToUse, "补充适用时机")),
+              h("textarea", { className: "skh-input", rows: 2, value: structuredMeta.whenToUse, spellCheck: false, disabled: busy, placeholder: "例如：用户说……、需要……时使用；不适用于……", "aria-label": "补充适用时机", "data-skh-meta-input": "whenToUse", onChange: (event: any) => props.onMetaChange({ whenToUse: String(event.target.value) }), onKeyDown: saveOnKey }),
+              h("small", { className: "skh-field-hint" }, "写入 DSH 支持的 whenToUse 属性；如果描述里已经写清触发条件，可以留空。")),
+            h("section", { className: "skh-field", "data-skh-field": "invocation" },
+              h("div", { className: "skh-field-head" }, h("span", { className: "skh-field-label" }, "调用方式"), h("span", { className: "skh-form-meta" }, "至少保留一种")),
+              h("div", { className: "skh-invoke-grid" },
+                h("label", { className: "skh-toggle-card" + (structuredMeta.modelInvocable ? " is-on" : "") },
+                  h("input", { type: "checkbox", checked: structuredMeta.modelInvocable, disabled: busy, "data-skh-meta-toggle": "modelInvocable", onChange: (event: any) => props.onMetaChange({ modelInvocable: Boolean(event.target.checked) }) }),
+                  h("span", { className: "skh-toggle-text" }, h("strong", null, "Agent 主动调用"), h("small", null, "描述匹配时，代理可以自己加载这个技能。关闭会写入 disable-model-invocation: true，只能由用户手动触发。"))),
+                h("label", { className: "skh-toggle-card" + (structuredMeta.userInvocable ? " is-on" : "") },
+                  h("input", { type: "checkbox", checked: structuredMeta.userInvocable, disabled: busy, "data-skh-meta-toggle": "userInvocable", onChange: (event: any) => props.onMetaChange({ userInvocable: Boolean(event.target.checked) }) }),
+                  h("span", { className: "skh-toggle-text" }, h("strong", null, "用户主动调用"), h("small", null, "可以在输入框用 /命令 或从技能中心调用。关闭会写入 user-invocable: false，只留给代理自动使用。")))),
+              h("small", { className: "skh-field-hint" }, "两个都开：双方都可用。只关 Agent：纯手动命令。只关用户：仅代理自动使用。保存后立即影响 DSH 技能目录。")),
+            h("section", { className: "skh-field skh-field-body", "data-skh-field": "body" },
+              h("div", { className: "skh-field-head" }, h("label", { className: "skh-field-label" }, "指令正文"), h("span", { className: "skh-form-meta" }, `${bodyLines} 行 · ${structuredMeta.body.length} 字符`), translateButton("body", structuredMeta.body, "指令正文")),
+              h("textarea", { className: "skh-input skh-body-input", value: structuredMeta.body, spellCheck: false, disabled: busy, "aria-label": "指令正文", "data-skh-meta-input": "body", onChange: (event: any) => props.onMetaChange({ body: String(event.target.value) }), onKeyDown: saveOnKey }),
+              h("small", { className: "skh-field-hint" }, "正文只在技能激活后加载。细节放 references/，模板放 assets/，确定性脚本放 scripts/；主文件建议控制在 500 行以内。")),
+            s.otherFields.length ? h("details", { className: "skh-other-fields" },
+              h("summary", null, `其他属性（${s.otherFields.length}）· 原样保留，切到原文可编辑`),
+              s.otherFields.map(field => h("div", { key: field.key, className: "skh-other-row" }, h("code", null, field.key), h("span", null, field.preview)))) : null),
+          h("div", { className: "skh-editor-status" },
+            h("span", { className: dirty ? "is-dirty" : "" }, s.saving ? "正在写入文件…" : s.translating ? "正在翻译…" : validationProblem ? validationProblem : dirty ? "有未保存的修改 · Ctrl+S 保存" : "与磁盘内容一致"),
+            h("span", null, `正文 ${structuredMeta.body.length} 字符`)));
+      } else {
+        const canTranslateFile = !s.main && editorProseFile(s.file);
+        const rawToolbar = h("div", { className: "skh-raw-toolbar" },
+          h("span", { className: "skh-raw-file" }, h(Icon, { name: editorFileIcon(s.file), size: 13 }), s.file, s.main ? h("em", { className: "skh-tree-badge" }, "主") : null),
+          canTranslateFile ? translateButton("content", s.content, "当前文件") : null);
+        work = h("div", { className: "skh-editor-work", "data-skh-editor-mode": "raw" },
+          alert, confirm,
+          h("div", { className: "skh-editor-hint" }, s.main
+            ? "原文模式直接编辑整个 Markdown 文件：顶部两道 --- 之间是 YAML 属性（name 与 description 必填，name 不能修改），下面是正文。切回结构化模式可按字段修改并使用翻译。"
+            : `正在查看 ${s.file} 原文。保存会直接写回这个文件${canTranslateFile ? "；可以先把内容译成简体中文再检查保存" : "；代码与配置文件不提供整文件翻译"}。`),
+          rawToolbar,
+          h("textarea", {
+            className: "skh-editor-text", value: s.content, spellCheck: false, disabled: busy, autoFocus: true,
+            "aria-label": s.main ? `编辑「${s.title}」的 SKILL.md 原文` : `编辑「${s.title}」的 ${s.file} 原文`, "data-skh-editor-input": "",
+            onChange: (event: any) => props.onChangeContent(String(event.target.value)),
+            onKeyDown: (event: any) => {
+              if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "s") {
+                event.preventDefault();
+                if (canSave) props.onSave();
+              }
+            },
+          }),
+          h("div", { className: "skh-editor-status" },
+            h("span", { className: dirty ? "is-dirty" : "" }, s.saving ? "正在写入文件…" : s.translating ? "正在翻译当前文件…" : dirty ? "有未保存的修改 · Ctrl+S 保存" : "与磁盘内容一致"),
+            h("span", null, `${s.content.length} 个字符`)));
+      }
+      return h("div", { className: "skh-editor", "data-skh-editor": "" }, head, h("div", { className: "skh-editor-main" }, tree, work));
     }
 
     function SkillCard(props: SkillCardProps) {
@@ -703,6 +1234,11 @@ window.__ModuleLoader__.load({
                     "aria-label": `调整「${skill.title}」的分类`, "data-skh-action": "category",
                     onChange: (event: any) => props.onCategory(String(event.target.value)),
                   }, categories.map((item) => h("option", { key: item.id, value: item.id }, item.name)))),
+                h("button", {
+                  type: "button", className: "skh-card-tool is-edit", disabled: busy || !skill.editable,
+                  title: skill.editable ? `编辑「${skill.title}」的 SKILL.md 文件` : (skill.editBlockedReason || "这个技能不能在技能中心编辑。"),
+                  "aria-label": `编辑「${skill.title}」`, "data-skh-action": "edit", onClick: props.onEdit,
+                }, h(Icon, { name: "pencil", size: 13 }), "编辑"),
                 h("button", { type: "button", className: "skh-card-tool", disabled: busy || !props.canMoveUp, title: props.canMoveUp ? `上移「${skill.title}」` : "已经是当前分类的第一项", "aria-label": `上移「${skill.title}」`, "data-skh-action": "up", onClick: () => props.onMove(-1) },
                   h(Icon, { name: "up", size: 14 }), "上移"),
                 h("button", { type: "button", className: "skh-card-tool", disabled: busy || !props.canMoveDown, title: props.canMoveDown ? `下移「${skill.title}」` : "已经是当前分类的最后一项", "aria-label": `下移「${skill.title}」`, "data-skh-action": "down", onClick: () => props.onMove(1) },
@@ -786,6 +1322,82 @@ window.__ModuleLoader__.load({
 .skh-card-tool.is-danger:hover:not(:disabled){background:rgba(217,72,95,.1);color:var(--skh-danger)}
 .skh-card-tool.is-restore{margin-left:auto;color:var(--skh-cat);border-color:var(--skh-cat);background:var(--skh-bg)}
 .skh-card-tool.is-restore:hover:not(:disabled){background:var(--skh-cat-soft);color:var(--skh-cat)}
+.skh-card-tool.is-edit{color:var(--skh-accent)}
+.skh-card-tool.is-edit:hover:not(:disabled){background:var(--skh-accent-soft);color:var(--skh-accent)}
+.skh-editor{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
+.skh-editor-head{display:flex;align-items:center;gap:10px;padding:14px 16px 13px;border-bottom:1px solid var(--skh-border);background:var(--skh-bg);flex:none;min-width:0}
+.skh-editor-back{flex:none}
+.skh-editor-title{display:flex;flex-direction:column;min-width:0;flex:1 1 auto;line-height:1.3}
+.skh-editor-title strong{font-size:14.5px;font-weight:700;color:var(--skh-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skh-editor-title small{margin-top:4px;font-family:var(--skh-mono);font-size:10.5px;color:var(--skh-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skh-editor-actions{display:flex;align-items:center;gap:8px;flex:none}
+.skh-editor-main{flex:1;min-height:0;display:flex;flex-direction:row;gap:0;padding:0;overflow:hidden}
+.skh-editor-files{width:218px;flex:none;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--skh-border);background:var(--skh-soft)}
+.skh-editor-files-head{display:flex;align-items:center;gap:6px;padding:12px 12px 8px;font-size:11.5px;color:var(--skh-text2);flex:none}
+.skh-editor-files-head strong{font-weight:700}
+.skh-editor-files-head span{margin-left:auto;font-size:10.5px;color:var(--skh-muted);white-space:nowrap}
+.skh-editor-tree{flex:1;min-height:0;overflow:auto;padding:2px 6px 8px}
+.skh-tree-row{display:flex;align-items:center;gap:6px;width:100%;height:28px;border:0;border-radius:7px;background:transparent;color:var(--skh-text2);font-size:12px;text-align:left;white-space:nowrap;flex:none;min-width:0}
+.skh-tree-row.is-dir{color:var(--skh-muted);font-weight:600;padding-right:8px}
+.skh-tree-row.is-file{cursor:pointer;padding-right:8px}
+.skh-tree-row.is-file:hover:not(:disabled){background:var(--skh-hover);color:var(--skh-text)}
+.skh-tree-row.is-active{background:var(--skh-accent-soft);color:var(--skh-accent);font-weight:700;cursor:default}
+.skh-tree-row:disabled:not(.is-active){opacity:.5;cursor:default}
+.skh-tree-row .skh-svg{flex:none}
+.skh-tree-label{overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+.skh-tree-badge{margin-left:auto;flex:none;font-style:normal;font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:var(--skh-accent-soft);color:var(--skh-accent)}
+.skh-tree-lock{flex:none;font-size:9.5px;color:var(--skh-muted)}
+.skh-editor-files-note{flex:none;padding:8px 12px;font-size:10.5px;line-height:1.55;color:var(--skh-muted);border-top:1px solid var(--skh-border)}
+.skh-editor-work{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;gap:9px;padding:12px 16px 14px;overflow:hidden}
+.skh-form{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:13px;padding-right:3px}
+.skh-field{display:flex;flex-direction:column;gap:6px;flex:none}
+.skh-field-body{flex:1 1 auto;min-height:260px}
+.skh-field-head{display:flex;align-items:center;gap:8px;min-height:24px}
+.skh-field-label{font-size:12.5px;font-weight:700;color:var(--skh-text)}
+.skh-form-meta{margin-left:auto;font-size:10.5px;color:var(--skh-muted);white-space:nowrap}
+.skh-mini-btn{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;border:1px solid var(--skh-border);border-radius:8px;background:var(--skh-bg);color:var(--skh-accent);font-size:11px;font-weight:650;white-space:nowrap;cursor:pointer;flex:none;transition:border-color .13s,background .13s,color .13s}
+.skh-mini-btn:hover:not(:disabled){border-color:var(--skh-accent);background:var(--skh-accent-soft)}
+.skh-mini-btn:disabled{opacity:.45;cursor:default}
+.skh-input{width:100%;margin:0;padding:9px 11px;border:1px solid var(--skh-border);border-radius:10px;background:var(--skh-soft);color:var(--skh-text);font-family:inherit;font-size:12.5px;line-height:1.65;outline:0;resize:vertical;transition:border-color .15s,box-shadow .15s,background .15s}
+.skh-input:focus{border-color:var(--skh-accent);background:var(--skh-bg);box-shadow:0 0 0 3px var(--skh-accent-soft)}
+.skh-input:disabled{opacity:.62;cursor:default}
+.skh-desc-input{min-height:86px}
+.skh-body-input{flex:1 1 auto;min-height:240px;resize:none;font-family:var(--skh-mono);font-size:12.3px;line-height:1.75;white-space:pre-wrap;overflow:auto}
+.skh-field-hint{font-size:11px;line-height:1.55;color:var(--skh-muted)}
+.skh-field-warn{flex:none;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:9px;background:rgba(217,72,95,.08);color:var(--skh-danger);font-size:11.5px;font-weight:650}
+.skh-invoke-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.skh-toggle-card{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid var(--skh-border);border-radius:10px;background:var(--skh-soft);cursor:pointer;transition:border-color .13s,background .13s}
+.skh-toggle-card.is-on{border-color:rgba(79,107,240,.32);background:var(--skh-accent-soft)}
+.skh-toggle-card input{margin:2px 0 0;accent-color:var(--skh-accent);flex:none}
+.skh-toggle-text{display:flex;flex-direction:column;gap:3px;min-width:0}
+.skh-toggle-text strong{font-size:12px;color:var(--skh-text)}
+.skh-toggle-text small{font-size:10.8px;line-height:1.55;color:var(--skh-muted)}
+.skh-other-fields{flex:none;border:1px solid var(--skh-border);border-radius:10px;background:var(--skh-soft);padding:8px 10px}
+.skh-other-fields summary{cursor:pointer;font-size:11.5px;font-weight:650;color:var(--skh-text2)}
+.skh-other-row{display:flex;gap:8px;align-items:baseline;padding-top:6px;font-size:11px;color:var(--skh-muted);line-height:1.55}
+.skh-other-row code{font-family:var(--skh-mono);font-size:10.5px;color:var(--skh-accent);flex:none}
+.skh-other-row span{word-break:break-all}
+.skh-mode-switch{display:flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--skh-soft);border:1px solid var(--skh-border);flex:none}
+.skh-mode-btn{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 9px;border:0;border-radius:7px;background:transparent;color:var(--skh-muted);font-size:11.5px;font-weight:650;cursor:pointer;white-space:nowrap}
+.skh-mode-btn.is-active{background:var(--skh-bg);color:var(--skh-accent);box-shadow:0 1px 3px rgba(20,25,50,.12)}
+.skh-mode-btn:disabled:not(.is-active){opacity:.42;cursor:default}
+.skh-raw-toolbar{display:flex;align-items:center;gap:8px;flex:none;min-height:26px}
+.skh-raw-file{display:inline-flex;align-items:center;gap:5px;font-family:var(--skh-mono);font-size:11px;color:var(--skh-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.skh-raw-toolbar .skh-mini-btn{margin-left:auto}
+.skh-editor-hint{flex:none;font-size:11.5px;line-height:1.65;color:var(--skh-muted)}
+.skh-editor-hint code{font-family:var(--skh-mono);font-size:10.8px;padding:1px 4px;border-radius:4px;background:var(--skh-accent-soft);color:var(--skh-accent);font-weight:600}
+.skh-editor-alert{flex:none;display:flex;align-items:flex-start;gap:7px;padding:8px 11px;border-radius:10px;background:rgba(217,72,95,.09);color:var(--skh-danger);font-size:12px;line-height:1.6;font-weight:600}
+.skh-editor-alert .skh-svg{margin-top:2px}
+.skh-editor-confirm{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 11px;border-radius:10px;background:rgba(217,138,11,.12);color:#9a5b00;font-size:12px;line-height:1.5;font-weight:600}
+.skh-editor-confirm-actions{display:flex;align-items:center;gap:6px;flex:none}
+.skh-editor-confirm .skh-btn{height:28px;padding:0 10px;font-size:11.5px}
+.skh-editor-text{flex:1 1 auto;min-height:0;width:100%;resize:none;margin:0;padding:13px 15px;border:1px solid var(--skh-border);border-radius:12px;background:var(--skh-soft);color:var(--skh-text);font-family:var(--skh-mono);font-size:12.5px;line-height:1.75;tab-size:2;outline:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;transition:border-color .15s,box-shadow .15s,background .15s}
+.skh-editor-text:focus{border-color:var(--skh-accent);background:var(--skh-bg);box-shadow:0 0 0 3px var(--skh-accent-soft)}
+.skh-editor-text:disabled{opacity:.62;cursor:default}
+.skh-editor-status{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px;font-size:11px;color:var(--skh-muted)}
+.skh-editor-status .is-dirty{color:#a86300;font-weight:650}
+.skh-btn-danger{border-color:rgba(217,72,95,.3);color:var(--skh-danger);background:var(--skh-bg)}
+.skh-btn-danger:hover:not(:disabled){border-color:var(--skh-danger);background:rgba(217,72,95,.1);color:var(--skh-danger)}
 .skh-removed-note{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--skh-muted);white-space:nowrap}
 .skh-center{flex:1}
 .skh-p-aside{display:flex;flex-direction:column;gap:3px;padding:15px 10px 12px;background:var(--skh-soft);border-right:1px solid var(--skh-border);overflow-y:auto;min-height:0}
@@ -882,6 +1494,17 @@ window.__ModuleLoader__.load({
   .skh-card-manage{gap:3px;padding:6px 7px 6px 10px}
   .skh-card-tool{padding:0 6px}
   .skh-inline-field>span{display:none}
+  .skh-editor-head{gap:7px;padding:11px 12px;flex-wrap:wrap}
+  .skh-editor-back{padding:0 9px}
+  .skh-editor-title{flex:1 1 120px}
+  .skh-mode-switch{order:6}
+  .skh-editor-main{flex-direction:column;padding:0}
+  .skh-editor-files{width:auto;max-height:132px;border-right:0;border-bottom:1px solid var(--skh-border)}
+  .skh-editor-files-head{padding:8px 10px 4px}
+  .skh-editor-files-note{display:none}
+  .skh-editor-tree{max-height:78px;padding:2px 5px 6px}
+  .skh-editor-work{padding:9px 10px 10px}
+  .skh-invoke-grid{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){
   .skh-picker,.skh-toast{animation:none}
