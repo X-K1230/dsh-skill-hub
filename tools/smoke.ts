@@ -91,7 +91,7 @@ function parseFixtureSkill(raw: string) {
   };
 }
 
-async function bootEditable(fixtures: Array<{ name: string; path?: string; source: string; provider: string }>) {
+async function bootEditable(fixtures: Array<{ name: string; path?: string; source: string; provider: string }>, services: Record<string, unknown> = {}) {
   let route: any;
   const requestedOptions: unknown[] = [];
   const emitted: unknown[][] = [];
@@ -110,6 +110,7 @@ async function bootEditable(fixtures: Array<{ name: string; path?: string; sourc
   const ctx: any = {
     effect(fn: () => unknown) { return fn(); },
     emit(...args: unknown[]) { emitted.push(args); },
+    get(name: string) { return services[name]; },
     webServer: { register(value: any) { route = value; return () => {}; } },
     skills: {
       async list(options: unknown) {
@@ -762,7 +763,68 @@ try {
   r = await editBoot.call("POST", "/skill/read", { name: "user-skill" }, { host: "evil.example" });
   assert.equal(r.status, 403);
 
-  console.log("HOST_API_SMOKE_OK: original skill descriptions, card-only mutations, category move, reorder, hide/restore, usage, persistence, v1 migration, removed admin routes, loopback guard, source-based tags for poteto/matt/official/installed, editable skill read/save, revision conflicts, validation rollback, read-only protection, concurrent saves, file tree and auxiliary files, structured frontmatter/body editing, invocation toggles, explicit translation with code/link protection and Bing→Google fallback");
+  // 帮我选：宿主用独立辅助模型做一次性调用，不接会话、不写输入框。
+  r = await first.call("POST", "/skill/pick", { prompt: "帮我挑技能" });
+  assert.equal(r.status, 503);
+  assert.match(r.payload.error.message, /独立辅助模型通道不可用/);
+  assert.match(r.payload.error.message, /没有发到主会话/);
+  const auxSelects: any[] = [];
+  const preparedCalls: any[] = [];
+  const streamCalls: any[] = [];
+  const pickBoot = await bootEditable([], {
+    auxiliaryModel: {
+      async select(task: unknown, _warn: unknown, primary: unknown, signal: AbortSignal) {
+        auxSelects.push({ task, primary, signal });
+        return {
+          route: { provider: "mock-provider", model: "mock-flash" },
+          configure(controls: Record<string, unknown>) { return { ...controls, reasoningEffort: "low" }; },
+        };
+      },
+    },
+    llm: {
+      async prepareCall(config: Record<string, unknown>, _signal: AbortSignal, configure?: (controls: Record<string, unknown>, info: Record<string, unknown>) => Record<string, unknown>) {
+        preparedCalls.push(config);
+        const controls = configure ? configure({ maxTokens: config.maxTokens }, { reasoning: { efforts: [{ id: "low" }] } }) : {};
+        return {
+          config: { ...config, ...controls },
+          async *stream(options: Record<string, unknown>) {
+            streamCalls.push(options);
+            yield { type: "text-delta", index: 0, text: "<skill-hub-picks>" };
+            yield { type: "text-delta", index: 0, text: "{\"summary\":\"临时挑选\",\"picks\":[{\"name\":\"td-sharpen\",\"reason\":\"先磨清需求\"}]}" };
+            yield { type: "text-delta", index: 0, text: "</skill-hub-picks>" };
+            yield { type: "finish", reason: { kind: "stop" } };
+          },
+        };
+      },
+    },
+  });
+  let pickResponse = await pickBoot.call("POST", "/skill/pick", { prompt: "帮我挑技能" });
+  assert.equal(pickResponse.status, 200);
+  assert.equal(pickResponse.payload.value.provider, "mock-provider");
+  assert.equal(pickResponse.payload.value.model, "mock-flash");
+  assert.match(pickResponse.payload.value.text, /<skill-hub-picks>/);
+  assert.equal(auxSelects.length, 1);
+  assert.equal(auxSelects[0].task.id, "skill-hub-pick");
+  assert.equal(auxSelects[0].task.defaultModel, "auxiliary");
+  assert.equal(auxSelects[0].primary, undefined);
+  assert.ok(auxSelects[0].signal instanceof AbortSignal);
+  assert.equal(preparedCalls[0].provider, "mock-provider");
+  assert.equal(preparedCalls[0].model, "mock-flash");
+  assert.equal(preparedCalls[0].maxTokens, 800);
+  const streamOptions = streamCalls[0] as any;
+  assert.equal(streamOptions.purpose, "skill-hub-pick");
+  assert.equal(streamOptions.messages.length, 1);
+  assert.equal(streamOptions.messages[0].role, "user");
+  assert.deepEqual(streamOptions.messages[0].content, [{ type: "text", text: "帮我挑技能" }]);
+  assert.equal(streamOptions.messages[0].source.kind, "dsh-skill-hub-pick");
+  assert.equal("sessionId" in streamOptions, false, "一次性辅助调用不能绑定或写入用户主会话");
+  assert.equal(streamOptions.reasoningEffort, "low");
+  r = await pickBoot.call("POST", "/skill/pick", { prompt: "   " });
+  assert.equal(r.status, 400);
+  r = await pickBoot.call("POST", "/skill/pick", { prompt: "x".repeat(24_001) });
+  assert.equal(r.status, 413);
+
+  console.log("HOST_API_SMOKE_OK: original skill descriptions, card-only mutations, category move, reorder, hide/restore, usage, persistence, v1 migration, removed admin routes, loopback guard, source-based tags for poteto/matt/official/installed, editable skill read/save, revision conflicts, validation rollback, read-only protection, concurrent saves, file tree and auxiliary files, structured frontmatter/body editing, invocation toggles, explicit translation with code/link protection and Bing→Google fallback, one-shot auxiliary model skill pick without session binding");
 } finally {
   await fs.rm(testHome, { recursive: true, force: true });
 }

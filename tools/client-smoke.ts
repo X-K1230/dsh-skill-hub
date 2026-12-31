@@ -8,7 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 let code = fs.readFileSync(path.join(here, "..", "dist", "client.js"), "utf8");
 const exportMarker = "module.exports = { inject, apply };";
 assert.equal(code.includes(exportMarker), true);
-code = code.replace(exportMarker, "module.exports = { inject, apply, __test: { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel, conversationContextText, rankRecommendationCandidates, buildRecommendationPrompt, parseRecommendationReply, assistantRepliesFromChat, syncRecommendationFromConversation, requestSkillPicks, clearRecommendation } };");
+code = code.replace(exportMarker, "module.exports = { inject, apply, __test: { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel, conversationContextText, rankRecommendationCandidates, buildRecommendationPrompt, parseRecommendationReply, requestSkillPicks, clearRecommendation } };");
 const examples: Record<string, string> = JSON.parse(fs.readFileSync(path.join(here, "prompt-examples.json"), "utf8"));
 
 const reactStub = {
@@ -39,7 +39,7 @@ assert.equal(definition.id, "dsh-skill-hub");
 const exported = definition.factory((id: string) => id === "react" ? reactStub : { createPortal() {} });
 assert.equal(typeof exported.apply, "function");
 assert.equal(JSON.stringify(Array.from(exported.inject)), JSON.stringify(["slots"]));
-const { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel, conversationContextText, rankRecommendationCandidates, buildRecommendationPrompt, parseRecommendationReply, assistantRepliesFromChat, syncRecommendationFromConversation, requestSkillPicks, clearRecommendation } = exported.__test;
+const { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel, conversationContextText, rankRecommendationCandidates, buildRecommendationPrompt, parseRecommendationReply, requestSkillPicks, clearRecommendation } = exported.__test;
 const same = (actual: unknown, expected: unknown) => assert.equal(JSON.stringify(actual), JSON.stringify(expected));
 
 const categories = [
@@ -598,41 +598,43 @@ assert.equal(parseRecommendationReply("<skill-hub-picks>{\"picks\":[]}</skill-hu
 const fencedFallback = parseRecommendationReply("```skill-hub-picks\n{\"picks\":[\"td-sharpen\"]}\n```", mockCatalog)!;
 same(fencedFallback.picks, [{ name: "td-sharpen", reason: "" }]);
 
-const pickReply = "先看清楚再动手。\n<skill-hub-picks>\n" + JSON.stringify({ summary: "先谋后动，再实现与复查", picks: [{ name: "td-architect", reason: "先定接口与数据流" }, { name: "code-review", reason: "实现后双轴复查" }, { name: "third-party", reason: "外部数据源参考" }] }) + "\n</skill-hub-picks>";
-const fakeNow = Date.now();
-const fakeChat = { nodes: { values: () => [
-  { kind: "assistant-step", anchorSeq: 9, data: { status: "settled", time: fakeNow, blocks: [{ kind: "text", text: pickReply }] } },
-  { kind: "tool-result", anchorSeq: 8, data: {} },
-  { kind: "assistant-step", anchorSeq: 7, data: { status: "settled", time: fakeNow - 1000, blocks: [{ kind: "reasoning", text: "思考" }, { kind: "tool-call", callId: "1", name: "read", argsRaw: "{}" }] } },
-] } };
-const replies = assistantRepliesFromChat(fakeChat);
-same(replies.map((reply: any) => [reply.seq, reply.status, reply.hasToolCall, reply.text.includes("skill-hub-picks")]), [[7, "settled", true, false], [9, "settled", false, true]]);
-
-const pickActions: string[] = [];
+const pickReply = "<skill-hub-picks>" + JSON.stringify({ summary: "先谋后动，再实现与复查", picks: [{ name: "td-architect", reason: "先定接口与数据流" }, { name: "code-review", reason: "实现后双轴复查" }, { name: "third-party", reason: "外部数据源参考" }] }) + "</skill-hub-picks>";
+let pickFetchCount = 0;
 let sentPrompt = "";
+const pickBody = "先设计接口，再审查代码，并参考第三方扩展";
+sandbox.fetch = async (url: string, init: any) => {
+  if (url.endsWith("/skill/pick")) {
+    pickFetchCount += 1;
+    sentPrompt = JSON.parse(String(init.body)).prompt;
+    return respond({ text: pickReply, provider: "mock", model: "mock-flash" });
+  }
+  throw new Error("unexpected fetch " + url);
+};
+let composerCalls = 0;
 G.catalog = mockCatalog;
 G.activeCat = "code"; G.activeTag = "poteto"; G.query = "sharpen"; G.showHidden = false; G.picker = true;
 G.recommendation = null;
-G.draft = "先设计接口，再审查代码，并参考第三方扩展";
+G.draft = pickBody;
 G.composerActions = {
-  setDraft(text: string) { pickActions.push("setDraft"); sentPrompt = text; G.draft = text; },
-  persistDraft() { pickActions.push("persistDraft"); },
-  submit() { pickActions.push("submit"); G.picker = false; },
+  setDraft() { composerCalls += 1; },
+  insertText() { composerCalls += 1; },
 };
 requestSkillPicks();
-same(pickActions, ["setDraft", "persistDraft", "submit"]);
-assert.match(sentPrompt, /先设计接口，再审查代码，并参考第三方扩展/);
-assert.match(sentPrompt, /<skill-hub-picks>/);
 assert.equal(G.recommendation?.status, "waiting");
 assert.equal(G.recommendation?.active, false);
 assert.ok((G.recommendation?.candidateCount || 0) > 0 && (G.recommendation?.candidateCount || 0) <= 10);
 assert.equal(G.recommendation?.candidateNames.includes("td-architect"), true);
 assert.equal(G.recommendation?.candidateNames.includes("code-review"), true);
 assert.equal(G.recommendation?.candidateNames.includes("third-party"), true);
+await new Promise((resolve) => setTimeout(resolve, 20));
+assert.equal(pickFetchCount, 1, "应调用一次性独立辅助模型宿主接口");
+assert.equal(composerCalls, 0, "帮我选不能改写输入框、不能自动提交主会话");
+assert.equal(G.draft, pickBody, "输入框原草稿保持不变");
+assert.match(sentPrompt, /先设计接口，再审查代码，并参考第三方扩展/);
+assert.match(sentPrompt, /<skill-hub-picks>/);
 assert.ok(!sentPrompt.includes("td-hidden"));
 const sentLines = sentPrompt.split("\n").filter((line) => line.startsWith("- "));
-assert.equal(sentLines.length, G.recommendation?.candidateCount, "发给 Agent 的候选行数应等于本地短名单数量，而不是整份目录");
-syncRecommendationFromConversation(fakeChat);
+assert.equal(sentLines.length, G.recommendation?.candidateCount, "发给辅助模型的候选行数应等于本地短名单数量，而不是整份目录");
 assert.equal(G.recommendation?.status, "done");
 assert.equal(G.recommendation?.active, true);
 assert.equal(G.recommendation?.summary, "先谋后动，再实现与复查");
@@ -650,21 +652,39 @@ const recCard = renderSkill(skills[0], { recommendation: { rank: 1, reason: "先
 assert.ok(text(recCard.tree).includes("推荐 #1"));
 assert.ok(text(recCard.tree).includes("先定接口与数据流"));
 assert.ok(recCard.nodes.find((node) => node.type === "button" && String(node.props.className).includes("skh-card-main"))!.props["aria-label"].includes("Agent 推荐第 1 位：先定接口与数据流"));
-G.recommendation = { status: "waiting", picks: [], summary: "", error: null, baselineSeq: 0, startedAt: fakeNow + 5000, requestId: 99, active: false, draftUsed: "", candidateNames: ["td-architect"], candidateCount: 1 };
-syncRecommendationFromConversation(fakeChat);
-assert.equal(G.recommendation.status, "waiting", "开始请求之前的旧回复不能当成这次推荐结果");
+
+// 独立辅助模型不可用或失败时只显示错误，绝不回退到主会话。
+sandbox.fetch = async (url: string) => {
+  if (url.endsWith("/skill/pick")) return { ok: false, json: async () => ({ ok: false, error: { message: "独立辅助模型通道不可用。请求没有发到主会话，也没有占用对话上下文。" } }) };
+  throw new Error("unexpected fetch " + url);
+};
+G.recommendation = null;
+G.draft = pickBody;
+requestSkillPicks();
+assert.equal(G.recommendation?.status, "waiting");
+await new Promise((resolve) => setTimeout(resolve, 20));
+assert.equal(G.recommendation?.status, "error");
+assert.match(G.recommendation?.error || "", /独立辅助模型通道不可用/);
+assert.match(G.recommendation?.error || "", /没有发到主会话/);
+assert.equal(composerCalls, 0, "辅助模型失败也不能改写或提交主会话输入框");
+assert.equal(G.draft, pickBody);
 clearRecommendation();
 assert.equal(G.recommendation, null);
 
+let zeroFetchCalls = 0;
 let zeroCalls = 0;
+sandbox.fetch = async (url: string) => { zeroFetchCalls += 1; throw new Error("unexpected fetch " + url); };
 G.draft = "";
-G.composerActions = { setDraft() { zeroCalls += 1; }, persistDraft() { zeroCalls += 1; }, submit() { zeroCalls += 1; } };
+G.composerActions = { setDraft() { zeroCalls += 1; }, insertText() { zeroCalls += 1; } };
 requestSkillPicks();
-assert.equal(zeroCalls, 0, "没有草稿与上下文时由代码直接给出空推荐，不调用 Agent、不消耗会话上下文");
+await new Promise((resolve) => setTimeout(resolve, 10));
+assert.equal(zeroCalls, 0, "没有草稿与上下文时由代码直接给出空推荐，不调用模型、不消耗会话上下文");
+assert.equal(zeroFetchCalls, 0, "本地零推荐不应请求宿主辅助模型");
 assert.equal(G.recommendation?.status, "done");
 assert.equal(G.recommendation?.candidateCount, 0);
 same(G.recommendation?.picks, []);
-assert.match(G.recommendation?.summary || "", /没有调用 Agent/);
+assert.match(G.recommendation?.summary || "", /没有调用模型/);
+assert.match(G.recommendation?.summary || "", /没有占用主对话上下文/);
 assert.match(G.recommendation?.summary || "", /输入框为空/);
 clearRecommendation();
 G.draft = "";

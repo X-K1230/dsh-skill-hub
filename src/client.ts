@@ -26,15 +26,12 @@ interface RecommendationState {
   picks: SkillPick[];
   summary: string;
   error: string | null;
-  baselineSeq: number;
-  startedAt: number;
   requestId: number;
   active: boolean;
   draftUsed: string;
   candidateNames: string[];
   candidateCount: number;
 }
-interface AssistantReply { seq: number; time: number; status: string; text: string; hasToolCall: boolean }
 interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number; editor: EditorSession | null; recommendation: RecommendationState | null }
 type CommandHit = { start: number; end: number };
 type Tone = { color: string; soft: string };
@@ -84,7 +81,6 @@ window.__ModuleLoader__.load({
     };
     const listeners = new Set<() => void>();
     let toastTimer: ReturnType<typeof setTimeout> | undefined;
-    let recommendationTimer: ReturnType<typeof setTimeout> | undefined;
     let conversationSnapshot: unknown = null;
     let loadSeq = 0;
     let editorSeq = 0;
@@ -745,29 +741,6 @@ window.__ModuleLoader__.load({
       return "双向可用";
     }
 
-    function assistantRepliesFromChat(chat: unknown): AssistantReply[] {
-      const snapshot = chat && typeof chat === "object" ? chat as { nodes?: { values?: () => unknown } } : null;
-      if (!snapshot || !snapshot.nodes || typeof snapshot.nodes.values !== "function") return [];
-      let rawNodes: unknown;
-      try { rawNodes = snapshot.nodes.values(); } catch (_) { return []; }
-      const replies: AssistantReply[] = [];
-      for (const raw of Array.from(Array.isArray(rawNodes) ? rawNodes : [])) {
-        const node = raw as { kind?: unknown; anchorSeq?: unknown; data?: Record<string, unknown> } | null;
-        if (!node || node.kind !== "assistant-step" || !node.data) continue;
-        const data = node.data;
-        const finalNode = data.finalNode && typeof data.finalNode === "object" ? data.finalNode as Record<string, unknown> : null;
-        const rawBlocks = Array.isArray(data.blocks) ? data.blocks : (finalNode && Array.isArray(finalNode.blocks) ? finalNode.blocks : []);
-        const blocks = rawBlocks as Array<{ kind?: unknown; text?: unknown }>;
-        const text = blocks.filter((block) => block && block.kind === "text" && typeof block.text === "string").map((block) => String(block.text)).join("");
-        const hasToolCall = blocks.some((block) => block && block.kind === "tool-call");
-        const seq = Number(node.anchorSeq) || Number(finalNode && finalNode.seq) || 0;
-        const time = Number(data.time) || Number(finalNode && finalNode.time) || 0;
-        replies.push({ seq, time, status: typeof data.status === "string" ? data.status : "", text, hasToolCall });
-      }
-      replies.sort((a, b) => a.seq - b.seq || a.time - b.time);
-      return replies;
-    }
-
     const RECOMMENDATION_CANDIDATE_LIMIT = 10;
     const RECOMMENDATION_STOP_TERMS = new Set([
       "的", "了", "和", "与", "及", "或", "在", "是", "有", "为", "把", "被", "就", "也", "都", "还", "要", "会", "能", "可", "让", "给", "对", "到", "从", "向", "用", "以", "及", "等", "吗", "呢", "吧", "啊", "呀",
@@ -934,51 +907,7 @@ window.__ModuleLoader__.load({
       return { summary, picks, valid: picks.length > 0 || explicitlyEmpty };
     }
 
-    function syncRecommendationFromConversation(chat: unknown): void {
-      const rec = G.recommendation;
-      if (!rec || rec.status !== "waiting") return;
-      const replies = assistantRepliesFromChat(chat);
-      const fresh = replies.filter((reply) => reply.seq > rec.baselineSeq && (reply.time === 0 || reply.time >= rec.startedAt - 2000));
-      const candidateCatalog = G.catalog && rec.candidateNames.length
-        ? { ...G.catalog, skills: G.catalog.skills.filter((skill) => rec.candidateNames.includes(skill.name)) }
-        : G.catalog;
-      let parsedResult: ReturnType<typeof parseRecommendationReply> = null;
-      for (const reply of fresh) {
-        if (reply.status !== "settled") continue;
-        const parsed = parseRecommendationReply(reply.text, candidateCatalog);
-        if (parsed) parsedResult = parsed;
-      }
-      if (parsedResult) {
-        if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
-        if (parsedResult.valid) {
-          rec.status = "done";
-          rec.picks = parsedResult.picks;
-          rec.summary = parsedResult.summary;
-          rec.error = null;
-          rec.active = true;
-          G.activeCat = "all";
-          G.activeTag = "all";
-          G.query = "";
-          G.showHidden = false;
-        } else {
-          rec.status = "error";
-          rec.error = "Agent 已回复，但推荐块里的技能名都不在当前目录中，无法应用。请再点一次「帮我选」。";
-          rec.active = false;
-        }
-        return;
-      }
-      const settled = fresh.filter((reply) => reply.status === "settled" && !reply.hasToolCall && reply.text.trim().length > 0);
-      const latest = settled[settled.length - 1];
-      if (latest && !/<skill-hub-picks>|```(?:skill-hub-picks|skillhub-picks)/i.test(latest.text)) {
-        if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
-        rec.status = "error";
-        rec.error = "Agent 已回复，但没有返回约定的推荐格式。请再点一次「帮我选」重试。";
-        rec.active = false;
-      }
-    }
-
     function clearRecommendation(): void {
-      if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
       G.recommendation = null;
       emit();
     }
@@ -991,57 +920,59 @@ window.__ModuleLoader__.load({
       const previousPicks = G.recommendation?.status === "done" ? G.recommendation.picks.map((pick) => pick.name) : [];
       const candidateNames = rankRecommendationCandidates(draft, catalog, conversationSnapshot, RECOMMENDATION_CANDIDATE_LIMIT);
       const requestId = (G.recommendation?.requestId || 0) + 1;
-      const baselineSeq = assistantRepliesFromChat(conversationSnapshot).reduce((max, reply) => Math.max(max, reply.seq), 0);
       if (!candidateNames.length) {
-        if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
         const hasSignal = Boolean(draft || conversationContextText(conversationSnapshot).trim());
         G.recommendation = {
-          status: "done", picks: [], summary: hasSignal ? "代码预筛没有找到与当前上下文明显匹配的技能，这次没有调用 Agent，节省了上下文。可以补充更具体的需求或查看全部技能。" : "输入框为空，对话上下文也不足以判断需求，这次没有调用 Agent。先写下你想做的事再点「帮我选」。", error: null,
-          baselineSeq, startedAt: Date.now(), requestId, active: true, draftUsed: draft, candidateNames: [], candidateCount: 0,
+          status: "done", picks: [], summary: hasSignal ? "代码预筛没有找到与当前上下文明显匹配的技能，这次没有调用模型，也没有占用主对话上下文。可以补充更具体的需求或查看全部技能。" : "输入框为空，对话上下文也不足以判断需求，这次没有调用模型，也没有占用主对话上下文。先写下你想做的事再点「帮我选」。", error: null,
+          requestId, active: true, draftUsed: draft, candidateNames: [], candidateCount: 0,
         };
         G.activeCat = "all"; G.activeTag = "all"; G.query = ""; G.showHidden = false;
         emit();
         return;
       }
-      const actions = G.composerActions;
-      if (!actions || typeof actions.setDraft !== "function") { notify("当前输入框不可用，无法把请求发给 Agent。", "error"); return; }
       const prompt = buildRecommendationPrompt(draft, catalog, previousPicks, candidateNames);
-      const state: RecommendationState = { status: "waiting", picks: [], summary: "", error: null, baselineSeq, startedAt: Date.now(), requestId, active: false, draftUsed: draft, candidateNames, candidateCount: candidateNames.length };
+      const state: RecommendationState = { status: "waiting", picks: [], summary: "", error: null, requestId, active: false, draftUsed: draft, candidateNames, candidateCount: candidateNames.length };
       G.recommendation = state;
-      if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
-      try {
-        actions.setDraft(prompt);
-        actions.persistDraft?.();
-      } catch (error) {
-        state.status = "error";
-        state.error = "无法把请求写进输入框：" + (error instanceof Error ? error.message : "未知错误");
-        emit();
-        return;
-      }
-      if (typeof actions.submit !== "function") {
-        G.recommendation = null;
-        notify("选技能请求已放进输入框，请按 Enter 发送给 Agent。", "info");
-        emit();
-        return;
-      }
-      try {
-        actions.submit();
-      } catch (error) {
-        state.status = "error";
-        state.error = "无法把请求发给当前会话：" + (error instanceof Error ? error.message : "未知错误");
-        emit();
-        return;
-      }
-      recommendationTimer = setTimeout(() => {
+      emit();
+      // 一次性辅助调用走插件宿主与独立辅助模型，不写输入框、不提交主会话，也不进入任何会话历史。
+      api("/skill/pick", { prompt }).then((raw) => {
         const current = G.recommendation;
-        if (current && current.requestId === requestId && current.status === "waiting") {
+        if (!current || current.requestId !== requestId || current.status !== "waiting") return;
+        const result = raw && typeof raw === "object" ? raw as { text?: unknown } : {};
+        const candidateCatalog = G.catalog ? { ...G.catalog, skills: G.catalog.skills.filter((skill) => candidateNames.includes(skill.name)) } : null;
+        const parsed = parseRecommendationReply(String(result.text || ""), candidateCatalog);
+        if (!parsed) {
           current.status = "error";
-          current.error = "等待 Agent 回复超时。请确认当前会话没有被阻塞，再点一次「帮我选」。";
+          current.error = "独立辅助模型已返回内容，但没有约定的推荐格式。请再点一次「帮我选」。主对话没有被写入。";
           current.active = false;
           emit();
+          return;
         }
-      }, 120000);
-      emit();
+        if (!parsed.valid) {
+          current.status = "error";
+          current.error = "独立辅助模型返回了空结果且未说明原因，或推荐了候选名单外的技能，无法应用。请再点一次「帮我选」。主对话没有被写入。";
+          current.active = false;
+          emit();
+          return;
+        }
+        current.status = "done";
+        current.picks = parsed.picks;
+        current.summary = parsed.summary;
+        current.error = null;
+        current.active = true;
+        G.activeCat = "all";
+        G.activeTag = "all";
+        G.query = "";
+        G.showHidden = false;
+        emit();
+      }).catch((error: unknown) => {
+        const current = G.recommendation;
+        if (!current || current.requestId !== requestId || current.status !== "waiting") return;
+        current.status = "error";
+        current.error = error instanceof Error ? error.message : String(error || "未知错误");
+        current.active = false;
+        emit();
+      });
     }
 
     function centerPanel(viewWidth: number, viewHeight: number): PanelPosition {
@@ -1093,7 +1024,6 @@ window.__ModuleLoader__.load({
         });
       } catch (_) { chatSnapshot = null; }
       conversationSnapshot = chatSnapshot || null;
-      syncRecommendationFromConversation(chatSnapshot);
       if (props.inputActions) G.composerActions = props.inputActions;
       const meta = sessionState && sessionState.meta && typeof sessionState.meta === "object" ? sessionState.meta : {};
       const sessionHeader = sessionState && sessionState.header && typeof sessionState.header === "object" ? sessionState.header : {};
@@ -1236,8 +1166,8 @@ window.__ModuleLoader__.load({
           recommendationBar = h("div", { className: "skh-recbar is-waiting", role: "status", "data-skh-recommendation": "waiting" },
             h("span", { className: "skh-spinner" }),
             h("div", { className: "skh-recbar-text" },
-              h("strong", null, `代码已预筛 ${rec.candidateCount} 个候选，Agent 正在决定最值得的 1–3 个…`),
-              h("span", null, `本地代码先从 ${catalog.skills.filter((skill) => !skill.hidden).length} 个可用技能与对话上下文中召回并压缩候选，只把精简列表发给当前会话；完整目录不会进入上下文。`)));
+              h("strong", null, `代码已预筛 ${rec.candidateCount} 个候选，独立辅助模型正在决定最值得的 1–3 个…`),
+              h("span", null, `本地代码从 ${catalog.skills.filter((skill) => !skill.hidden).length} 个可用技能与对话上下文中召回并压缩候选，只走一次性的独立辅助模型通道；不写输入框、不进入主会话历史，原草稿保持不动。`)));
         } else if (rec.status === "error") {
           recommendationBar = h("div", { className: "skh-recbar is-error", role: "alert", "data-skh-recommendation": "error" },
             h("span", { className: "skh-recbar-icon" }, h(Icon, { name: "alert", size: 15 })),

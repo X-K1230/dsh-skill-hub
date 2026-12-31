@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,18 +9,21 @@ const BASE = "/_dsh/dsh-skill-hub";
 const STORE_VERSION = 2;
 const FALLBACK_CATEGORY = "other";
 const LEGACY_OTHER_DESCRIPTION = "尚未归类的技能，可在管理页为它们指定更合适的场景。";
-const POST_ROUTES = ["/skill/update", "/skill/reorder", "/usage/bump", "/skill/read", "/skill/save", "/skill/translate"];
+const POST_ROUTES = ["/skill/update", "/skill/reorder", "/usage/bump", "/skill/read", "/skill/save", "/skill/translate", "/skill/pick"];
 const MAX_SKILL_BYTES = 256 * 1024;
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 500;
 const MAX_TREE_DEPTH = 8;
 const MAX_TRANSLATE_CHARS = 50_000;
 const TRANSLATE_CHUNK_CHARS = 1_800;
+const MAX_PICK_PROMPT_CHARS = 24_000;
+const PICK_TIMEOUT_MS = 45_000;
+const PICK_MAX_TOKENS = 800;
 const BINARY_FILE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".pdf", ".zip", ".gz", ".tgz", ".tar", ".7z", ".rar", ".mp3", ".mp4", ".mov", ".avi", ".mkv", ".wav", ".ogg", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".exe", ".dll", ".so", ".dylib", ".class", ".jar", ".wasm", ".pyc", ".sqlite", ".db"]);
 const EDITABLE_SOURCES = new Set(["project-dsh", "project-agents", "custom", "user-dsh", "user-agents"]);
 // 只有 DSH 官方包随包提供的技能才归为「DSH 自带」；第三方插件包与用户目录里的技能都按实际来源归入「已装扩展」。
 const OFFICIAL_SKILL_PROVIDERS = new Set(["dsh-badge", "dsh-cua", "dsh-office", "dsh-official-plugins", "dsh-personalized-pages", "dsh-windows-acl"]);
-const ERROR_CODES = { 400: "bad_request", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 409: "conflict", 413: "too_large", 415: "unsupported_file", 502: "translation_failed" };
+const ERROR_CODES = { 400: "bad_request", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 409: "conflict", 413: "too_large", 415: "unsupported_file", 502: "translation_failed", 503: "service_unavailable" };
 function isRecord(value) {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -959,6 +962,39 @@ function createFileSerializer() {
         return task;
     };
 }
+async function requestSkillPick(ctx, prompt) {
+    const auxiliary = ctx.get?.("auxiliaryModel");
+    const llm = ctx.get?.("llm");
+    if (!auxiliary || typeof auxiliary.select !== "function" || !llm || typeof llm.prepareCall !== "function") {
+        throw new HubError(503, "独立辅助模型通道不可用。请求没有发到主会话，也没有占用对话上下文。");
+    }
+    const signal = AbortSignal.timeout(PICK_TIMEOUT_MS);
+    try {
+        // 不注册设置行、不传递会话 ID：这只是一次临时选技能，不进入任何会话记录。
+        const selection = await auxiliary.select({ id: "skill-hub-pick", defaultModel: "auxiliary", defaultEffort: "lowest" }, () => { }, undefined, signal);
+        const call = await llm.prepareCall({ ...selection.route, maxTokens: PICK_MAX_TOKENS }, signal, selection.configure);
+        const message = { id: randomUUID(), role: "user", content: [{ type: "text", text: prompt }], source: { kind: "dsh-skill-hub-pick" } };
+        let text = "";
+        for await (const raw of call.stream({ ...call.config, messages: [message], system: "", purpose: "skill-hub-pick", signal })) {
+            const chunk = raw && typeof raw === "object" ? raw : null;
+            if (!chunk)
+                continue;
+            if (chunk.type === "text-delta" && typeof chunk.text === "string")
+                text += chunk.text;
+            else if (chunk.type === "block-end" && chunk.block && chunk.block.type === "text" && typeof chunk.block.text === "string" && !text)
+                text = chunk.block.text;
+        }
+        if (!text.trim())
+            throw new Error("辅助模型返回了空内容");
+        return { text: text.trim(), provider: selection.route.provider, model: selection.route.model };
+    }
+    catch (err) {
+        if (err instanceof HubError)
+            throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        throw new HubError(502, `独立辅助模型调用失败：${message}。请求没有发到主会话，也没有占用对话上下文。`);
+    }
+}
 async function handle(req, res, ctx, store, serializeWrite) {
     if (!isLoopback(req)) {
         send(res, 403, { ok: false, error: { code: "forbidden", message: "仅允许本机页面访问" } });
@@ -1211,6 +1247,14 @@ async function handle(req, res, ctx, store, serializeWrite) {
                 ? { ...(await translateSkillText(body.text, target)), targetLanguage: target.target }
                 : { text: body.text, provider: "none", targetLanguage: target.target };
             ok(res, result);
+            return;
+        }
+        if (sub === "/skill/pick") {
+            if (typeof body.prompt !== "string" || !body.prompt.trim())
+                throw new HubError(400, "缺少选技能请求");
+            if (body.prompt.length > MAX_PICK_PROMPT_CHARS)
+                throw new HubError(413, `选技能提示词过长（上限 ${MAX_PICK_PROMPT_CHARS} 字符）`);
+            ok(res, await requestSkillPick(ctx, body.prompt.trim()));
             return;
         }
         fail(404, "未知的技能中心接口");

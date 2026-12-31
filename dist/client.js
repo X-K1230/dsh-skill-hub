@@ -29,7 +29,6 @@ window.__ModuleLoader__.load({
     };
     const listeners = /* @__PURE__ */ new Set();
     let toastTimer;
-    let recommendationTimer;
     let conversationSnapshot = null;
     let loadSeq = 0;
     let editorSeq = 0;
@@ -704,32 +703,6 @@ window.__ModuleLoader__.load({
       if (skill.modelInvocable === false) return "\u4EC5\u7528\u6237\u624B\u52A8\u8C03\u7528";
       return "\u53CC\u5411\u53EF\u7528";
     }
-    function assistantRepliesFromChat(chat) {
-      const snapshot = chat && typeof chat === "object" ? chat : null;
-      if (!snapshot || !snapshot.nodes || typeof snapshot.nodes.values !== "function") return [];
-      let rawNodes;
-      try {
-        rawNodes = snapshot.nodes.values();
-      } catch (_) {
-        return [];
-      }
-      const replies = [];
-      for (const raw of Array.from(Array.isArray(rawNodes) ? rawNodes : [])) {
-        const node = raw;
-        if (!node || node.kind !== "assistant-step" || !node.data) continue;
-        const data = node.data;
-        const finalNode = data.finalNode && typeof data.finalNode === "object" ? data.finalNode : null;
-        const rawBlocks = Array.isArray(data.blocks) ? data.blocks : finalNode && Array.isArray(finalNode.blocks) ? finalNode.blocks : [];
-        const blocks = rawBlocks;
-        const text = blocks.filter((block) => block && block.kind === "text" && typeof block.text === "string").map((block) => String(block.text)).join("");
-        const hasToolCall = blocks.some((block) => block && block.kind === "tool-call");
-        const seq = Number(node.anchorSeq) || Number(finalNode && finalNode.seq) || 0;
-        const time = Number(data.time) || Number(finalNode && finalNode.time) || 0;
-        replies.push({ seq, time, status: typeof data.status === "string" ? data.status : "", text, hasToolCall });
-      }
-      replies.sort((a, b) => a.seq - b.seq || a.time - b.time);
-      return replies;
-    }
     const RECOMMENDATION_CANDIDATE_LIMIT = 10;
     const RECOMMENDATION_STOP_TERMS = /* @__PURE__ */ new Set([
       "\u7684",
@@ -1070,57 +1043,7 @@ ${context}`.toLowerCase();
       const explicitlyEmpty = rawPicks.length === 0 && summary.length > 0;
       return { summary, picks, valid: picks.length > 0 || explicitlyEmpty };
     }
-    function syncRecommendationFromConversation(chat) {
-      const rec = G.recommendation;
-      if (!rec || rec.status !== "waiting") return;
-      const replies = assistantRepliesFromChat(chat);
-      const fresh = replies.filter((reply) => reply.seq > rec.baselineSeq && (reply.time === 0 || reply.time >= rec.startedAt - 2e3));
-      const candidateCatalog = G.catalog && rec.candidateNames.length ? { ...G.catalog, skills: G.catalog.skills.filter((skill) => rec.candidateNames.includes(skill.name)) } : G.catalog;
-      let parsedResult = null;
-      for (const reply of fresh) {
-        if (reply.status !== "settled") continue;
-        const parsed = parseRecommendationReply(reply.text, candidateCatalog);
-        if (parsed) parsedResult = parsed;
-      }
-      if (parsedResult) {
-        if (recommendationTimer) {
-          clearTimeout(recommendationTimer);
-          recommendationTimer = void 0;
-        }
-        if (parsedResult.valid) {
-          rec.status = "done";
-          rec.picks = parsedResult.picks;
-          rec.summary = parsedResult.summary;
-          rec.error = null;
-          rec.active = true;
-          G.activeCat = "all";
-          G.activeTag = "all";
-          G.query = "";
-          G.showHidden = false;
-        } else {
-          rec.status = "error";
-          rec.error = "Agent \u5DF2\u56DE\u590D\uFF0C\u4F46\u63A8\u8350\u5757\u91CC\u7684\u6280\u80FD\u540D\u90FD\u4E0D\u5728\u5F53\u524D\u76EE\u5F55\u4E2D\uFF0C\u65E0\u6CD5\u5E94\u7528\u3002\u8BF7\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u3002";
-          rec.active = false;
-        }
-        return;
-      }
-      const settled = fresh.filter((reply) => reply.status === "settled" && !reply.hasToolCall && reply.text.trim().length > 0);
-      const latest = settled[settled.length - 1];
-      if (latest && !/<skill-hub-picks>|```(?:skill-hub-picks|skillhub-picks)/i.test(latest.text)) {
-        if (recommendationTimer) {
-          clearTimeout(recommendationTimer);
-          recommendationTimer = void 0;
-        }
-        rec.status = "error";
-        rec.error = "Agent \u5DF2\u56DE\u590D\uFF0C\u4F46\u6CA1\u6709\u8FD4\u56DE\u7EA6\u5B9A\u7684\u63A8\u8350\u683C\u5F0F\u3002\u8BF7\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u91CD\u8BD5\u3002";
-        rec.active = false;
-      }
-    }
     function clearRecommendation() {
-      if (recommendationTimer) {
-        clearTimeout(recommendationTimer);
-        recommendationTimer = void 0;
-      }
       G.recommendation = null;
       emit();
     }
@@ -1135,20 +1058,13 @@ ${context}`.toLowerCase();
       const previousPicks = G.recommendation?.status === "done" ? G.recommendation.picks.map((pick) => pick.name) : [];
       const candidateNames = rankRecommendationCandidates(draft, catalog, conversationSnapshot, RECOMMENDATION_CANDIDATE_LIMIT);
       const requestId = (G.recommendation?.requestId || 0) + 1;
-      const baselineSeq = assistantRepliesFromChat(conversationSnapshot).reduce((max, reply) => Math.max(max, reply.seq), 0);
       if (!candidateNames.length) {
-        if (recommendationTimer) {
-          clearTimeout(recommendationTimer);
-          recommendationTimer = void 0;
-        }
         const hasSignal = Boolean(draft || conversationContextText(conversationSnapshot).trim());
         G.recommendation = {
           status: "done",
           picks: [],
-          summary: hasSignal ? "\u4EE3\u7801\u9884\u7B5B\u6CA1\u6709\u627E\u5230\u4E0E\u5F53\u524D\u4E0A\u4E0B\u6587\u660E\u663E\u5339\u914D\u7684\u6280\u80FD\uFF0C\u8FD9\u6B21\u6CA1\u6709\u8C03\u7528 Agent\uFF0C\u8282\u7701\u4E86\u4E0A\u4E0B\u6587\u3002\u53EF\u4EE5\u8865\u5145\u66F4\u5177\u4F53\u7684\u9700\u6C42\u6216\u67E5\u770B\u5168\u90E8\u6280\u80FD\u3002" : "\u8F93\u5165\u6846\u4E3A\u7A7A\uFF0C\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u4E5F\u4E0D\u8DB3\u4EE5\u5224\u65AD\u9700\u6C42\uFF0C\u8FD9\u6B21\u6CA1\u6709\u8C03\u7528 Agent\u3002\u5148\u5199\u4E0B\u4F60\u60F3\u505A\u7684\u4E8B\u518D\u70B9\u300C\u5E2E\u6211\u9009\u300D\u3002",
+          summary: hasSignal ? "\u4EE3\u7801\u9884\u7B5B\u6CA1\u6709\u627E\u5230\u4E0E\u5F53\u524D\u4E0A\u4E0B\u6587\u660E\u663E\u5339\u914D\u7684\u6280\u80FD\uFF0C\u8FD9\u6B21\u6CA1\u6709\u8C03\u7528\u6A21\u578B\uFF0C\u4E5F\u6CA1\u6709\u5360\u7528\u4E3B\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u3002\u53EF\u4EE5\u8865\u5145\u66F4\u5177\u4F53\u7684\u9700\u6C42\u6216\u67E5\u770B\u5168\u90E8\u6280\u80FD\u3002" : "\u8F93\u5165\u6846\u4E3A\u7A7A\uFF0C\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u4E5F\u4E0D\u8DB3\u4EE5\u5224\u65AD\u9700\u6C42\uFF0C\u8FD9\u6B21\u6CA1\u6709\u8C03\u7528\u6A21\u578B\uFF0C\u4E5F\u6CA1\u6709\u5360\u7528\u4E3B\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u3002\u5148\u5199\u4E0B\u4F60\u60F3\u505A\u7684\u4E8B\u518D\u70B9\u300C\u5E2E\u6211\u9009\u300D\u3002",
           error: null,
-          baselineSeq,
-          startedAt: Date.now(),
           requestId,
           active: true,
           draftUsed: draft,
@@ -1162,51 +1078,48 @@ ${context}`.toLowerCase();
         emit();
         return;
       }
-      const actions = G.composerActions;
-      if (!actions || typeof actions.setDraft !== "function") {
-        notify("\u5F53\u524D\u8F93\u5165\u6846\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u628A\u8BF7\u6C42\u53D1\u7ED9 Agent\u3002", "error");
-        return;
-      }
       const prompt = buildRecommendationPrompt(draft, catalog, previousPicks, candidateNames);
-      const state = { status: "waiting", picks: [], summary: "", error: null, baselineSeq, startedAt: Date.now(), requestId, active: false, draftUsed: draft, candidateNames, candidateCount: candidateNames.length };
+      const state = { status: "waiting", picks: [], summary: "", error: null, requestId, active: false, draftUsed: draft, candidateNames, candidateCount: candidateNames.length };
       G.recommendation = state;
-      if (recommendationTimer) {
-        clearTimeout(recommendationTimer);
-        recommendationTimer = void 0;
-      }
-      try {
-        actions.setDraft(prompt);
-        actions.persistDraft?.();
-      } catch (error) {
-        state.status = "error";
-        state.error = "\u65E0\u6CD5\u628A\u8BF7\u6C42\u5199\u8FDB\u8F93\u5165\u6846\uFF1A" + (error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF");
-        emit();
-        return;
-      }
-      if (typeof actions.submit !== "function") {
-        G.recommendation = null;
-        notify("\u9009\u6280\u80FD\u8BF7\u6C42\u5DF2\u653E\u8FDB\u8F93\u5165\u6846\uFF0C\u8BF7\u6309 Enter \u53D1\u9001\u7ED9 Agent\u3002", "info");
-        emit();
-        return;
-      }
-      try {
-        actions.submit();
-      } catch (error) {
-        state.status = "error";
-        state.error = "\u65E0\u6CD5\u628A\u8BF7\u6C42\u53D1\u7ED9\u5F53\u524D\u4F1A\u8BDD\uFF1A" + (error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF");
-        emit();
-        return;
-      }
-      recommendationTimer = setTimeout(() => {
+      emit();
+      api("/skill/pick", { prompt }).then((raw) => {
         const current = G.recommendation;
-        if (current && current.requestId === requestId && current.status === "waiting") {
+        if (!current || current.requestId !== requestId || current.status !== "waiting") return;
+        const result = raw && typeof raw === "object" ? raw : {};
+        const candidateCatalog = G.catalog ? { ...G.catalog, skills: G.catalog.skills.filter((skill) => candidateNames.includes(skill.name)) } : null;
+        const parsed = parseRecommendationReply(String(result.text || ""), candidateCatalog);
+        if (!parsed) {
           current.status = "error";
-          current.error = "\u7B49\u5F85 Agent \u56DE\u590D\u8D85\u65F6\u3002\u8BF7\u786E\u8BA4\u5F53\u524D\u4F1A\u8BDD\u6CA1\u6709\u88AB\u963B\u585E\uFF0C\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u3002";
+          current.error = "\u72EC\u7ACB\u8F85\u52A9\u6A21\u578B\u5DF2\u8FD4\u56DE\u5185\u5BB9\uFF0C\u4F46\u6CA1\u6709\u7EA6\u5B9A\u7684\u63A8\u8350\u683C\u5F0F\u3002\u8BF7\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u3002\u4E3B\u5BF9\u8BDD\u6CA1\u6709\u88AB\u5199\u5165\u3002";
           current.active = false;
           emit();
+          return;
         }
-      }, 12e4);
-      emit();
+        if (!parsed.valid) {
+          current.status = "error";
+          current.error = "\u72EC\u7ACB\u8F85\u52A9\u6A21\u578B\u8FD4\u56DE\u4E86\u7A7A\u7ED3\u679C\u4E14\u672A\u8BF4\u660E\u539F\u56E0\uFF0C\u6216\u63A8\u8350\u4E86\u5019\u9009\u540D\u5355\u5916\u7684\u6280\u80FD\uFF0C\u65E0\u6CD5\u5E94\u7528\u3002\u8BF7\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u3002\u4E3B\u5BF9\u8BDD\u6CA1\u6709\u88AB\u5199\u5165\u3002";
+          current.active = false;
+          emit();
+          return;
+        }
+        current.status = "done";
+        current.picks = parsed.picks;
+        current.summary = parsed.summary;
+        current.error = null;
+        current.active = true;
+        G.activeCat = "all";
+        G.activeTag = "all";
+        G.query = "";
+        G.showHidden = false;
+        emit();
+      }).catch((error) => {
+        const current = G.recommendation;
+        if (!current || current.requestId !== requestId || current.status !== "waiting") return;
+        current.status = "error";
+        current.error = error instanceof Error ? error.message : String(error || "\u672A\u77E5\u9519\u8BEF");
+        current.active = false;
+        emit();
+      });
     }
     function centerPanel(viewWidth, viewHeight) {
       const width = Math.max(0, Math.min(900, viewWidth - 16));
@@ -1273,7 +1186,6 @@ ${context}`.toLowerCase();
         chatSnapshot = null;
       }
       conversationSnapshot = chatSnapshot || null;
-      syncRecommendationFromConversation(chatSnapshot);
       if (props.inputActions) G.composerActions = props.inputActions;
       const meta = sessionState && sessionState.meta && typeof sessionState.meta === "object" ? sessionState.meta : {};
       const sessionHeader = sessionState && sessionState.header && typeof sessionState.header === "object" ? sessionState.header : {};
@@ -1476,8 +1388,8 @@ ${context}`.toLowerCase();
             h(
               "div",
               { className: "skh-recbar-text" },
-              h("strong", null, `\u4EE3\u7801\u5DF2\u9884\u7B5B ${rec.candidateCount} \u4E2A\u5019\u9009\uFF0CAgent \u6B63\u5728\u51B3\u5B9A\u6700\u503C\u5F97\u7684 1\u20133 \u4E2A\u2026`),
-              h("span", null, `\u672C\u5730\u4EE3\u7801\u5148\u4ECE ${catalog.skills.filter((skill) => !skill.hidden).length} \u4E2A\u53EF\u7528\u6280\u80FD\u4E0E\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u4E2D\u53EC\u56DE\u5E76\u538B\u7F29\u5019\u9009\uFF0C\u53EA\u628A\u7CBE\u7B80\u5217\u8868\u53D1\u7ED9\u5F53\u524D\u4F1A\u8BDD\uFF1B\u5B8C\u6574\u76EE\u5F55\u4E0D\u4F1A\u8FDB\u5165\u4E0A\u4E0B\u6587\u3002`)
+              h("strong", null, `\u4EE3\u7801\u5DF2\u9884\u7B5B ${rec.candidateCount} \u4E2A\u5019\u9009\uFF0C\u72EC\u7ACB\u8F85\u52A9\u6A21\u578B\u6B63\u5728\u51B3\u5B9A\u6700\u503C\u5F97\u7684 1\u20133 \u4E2A\u2026`),
+              h("span", null, `\u672C\u5730\u4EE3\u7801\u4ECE ${catalog.skills.filter((skill) => !skill.hidden).length} \u4E2A\u53EF\u7528\u6280\u80FD\u4E0E\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u4E2D\u53EC\u56DE\u5E76\u538B\u7F29\u5019\u9009\uFF0C\u53EA\u8D70\u4E00\u6B21\u6027\u7684\u72EC\u7ACB\u8F85\u52A9\u6A21\u578B\u901A\u9053\uFF1B\u4E0D\u5199\u8F93\u5165\u6846\u3001\u4E0D\u8FDB\u5165\u4E3B\u4F1A\u8BDD\u5386\u53F2\uFF0C\u539F\u8349\u7A3F\u4FDD\u6301\u4E0D\u52A8\u3002`)
             )
           );
         } else if (rec.status === "error") {
