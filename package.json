@@ -1,7 +1,7 @@
 {
   "name": "dsh-skill-hub",
-  "version": "0.4.0",
-  "description": "Skills Hub for DeepSeek Harness: browse skills by scenario and real source, inspect skill file trees, edit description, invocation policy, instructions, and companion files with explicit translation, and manage cards in place.",
+  "version": "0.5.0",
+  "description": "Skills Hub for DeepSeek Harness: browse skills by scenario and real source, let local code shortlist candidates before a compact agent-assisted pick, inspect skill file trees, edit description, invocation policy, instructions, and companion files with explicit translation, and manage cards in place.",
   "license": "MIT",
   "author": "X-K1230",
   "repository": {

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Skills Hub",
-    "description": "Browse loaded DSH skills by scenario, real source, and invocation policy, then insert a command with one click. Inspect a skill's file tree, edit its description, invocation switches, and instructions as structured fields, or switch to raw mode, companion files, and explicit Simplified Chinese translation."
+    "description": "Browse loaded DSH skills by scenario, real source, and invocation policy, insert a command with one click, or let local code shortlist candidates from conversation context and the composer draft before the session agent makes a compact final pick without loading the whole catalog into context. Inspect a skill's file tree, edit its description, invocation switches, and instructions as structured fields, or switch to raw mode, companion files, and explicit Simplified Chinese translation."
   }
 }

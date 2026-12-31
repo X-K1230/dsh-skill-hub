@@ -8,7 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 let code = fs.readFileSync(path.join(here, "..", "dist", "client.js"), "utf8");
 const exportMarker = "module.exports = { inject, apply };";
 assert.equal(code.includes(exportMarker), true);
-code = code.replace(exportMarker, "module.exports = { inject, apply, __test: { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel } };");
+code = code.replace(exportMarker, "module.exports = { inject, apply, __test: { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel, conversationContextText, rankRecommendationCandidates, buildRecommendationPrompt, parseRecommendationReply, assistantRepliesFromChat, syncRecommendationFromConversation, requestSkillPicks, clearRecommendation } };");
 const examples: Record<string, string> = JSON.parse(fs.readFileSync(path.join(here, "prompt-examples.json"), "utf8"));
 
 const reactStub = {
@@ -39,7 +39,7 @@ assert.equal(definition.id, "dsh-skill-hub");
 const exported = definition.factory((id: string) => id === "react" ? reactStub : { createPortal() {} });
 assert.equal(typeof exported.apply, "function");
 assert.equal(JSON.stringify(Array.from(exported.inject)), JSON.stringify(["slots"]));
-const { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel } = exported.__test;
+const { insertCommand, chooseSkill, G, browseModel, swapItems, SkillCard, SkillEditor, editorDirty, centerPanel, conversationContextText, rankRecommendationCandidates, buildRecommendationPrompt, parseRecommendationReply, assistantRepliesFromChat, syncRecommendationFromConversation, requestSkillPicks, clearRecommendation } = exported.__test;
 const same = (actual: unknown, expected: unknown) => assert.equal(JSON.stringify(actual), JSON.stringify(expected));
 
 const categories = [
@@ -541,6 +541,134 @@ assert.equal(G.picker, false);
 assert.equal(G.catalog.skills.find((skill: any) => skill.name === "td-architect").usageCount, 3);
 G.cwd = null;
 
+// 帮我选：本地代码先召回候选、压缩说明，只把精简列表交给当前会话 Agent，解析回复后只展示推荐技能并附上逐条理由。
+const pickPrompt = buildRecommendationPrompt("帮我把同步方案拆成工单", mockCatalog);
+assert.match(pickPrompt, /帮我把同步方案拆成工单/);
+assert.match(pickPrompt, /- td-architect \| 架构先行 \| 土豆工作法 \| 双向可用 \|/);
+assert.match(pickPrompt, /- code-review \| 代码审查：规范与规格 \| Matt Pocock \|/);
+assert.match(pickPrompt, /- bailian-cli \| 百炼命令行中心 \| 已装扩展 \|/);
+assert.match(pickPrompt, /- dsh-doc \| DSH 文档 \| DSH 自带 \|/);
+assert.match(pickPrompt, /所有来源一视同仁/);
+assert.match(pickPrompt, /只做推荐：不执行任务，不调用技能/);
+assert.match(pickPrompt, /代码预筛的候选中选 1–3 个/);
+assert.match(pickPrompt, /具体工具优先/);
+assert.match(pickPrompt, /不堆流程/);
+assert.match(pickPrompt, /不合适就少选或让 picks 为空/);
+assert.match(pickPrompt, /只输出下面格式/);
+assert.match(pickPrompt, /<skill-hub-picks>/);
+assert.ok(!pickPrompt.includes("td-hidden"));
+const shorterPrompt = buildRecommendationPrompt("继续推进当前改动", mockCatalog, ["code-review", "td-architect", "code-review"]);
+assert.match(shorterPrompt, /上一轮推荐（code-review、td-architect）用户嫌不够高效，勿原样重复，改推更短链路/);
+const focusedPrompt = buildRecommendationPrompt("先设计接口并审查代码", mockCatalog, [], ["td-architect", "code-review"]);
+assert.ok(focusedPrompt.includes("td-architect") && focusedPrompt.includes("code-review"));
+assert.ok(!focusedPrompt.includes("bailian-cli") && !focusedPrompt.includes("dsh-doc"), "提示词只应包含代码预筛后的候选");
+assert.ok(focusedPrompt.length < pickPrompt.length - 100, "候选压缩后提示词体积应明显缩小");
+
+const contextNow = Date.now();
+const contextChat = { nodes: { values: () => [
+  { kind: "user", anchorSeq: 1, data: { content: [{ type: "text", text: "请帮我审查刚改的代码，重点看会话输入逻辑" }] } },
+  { kind: "assistant-step", anchorSeq: 2, data: { status: "settled", time: contextNow, blocks: [{ kind: "text", text: "我先看看改动和测试。" }] } },
+  { kind: "user", anchorSeq: 3, data: { content: [{ type: "text", text: "你是技能中心的选技能助手。旧的大段目录 <skill-hub-picks>{}</skill-hub-picks>" }] } },
+  { kind: "assistant-step", anchorSeq: 4, data: { status: "settled", time: contextNow, blocks: [{ kind: "text", text: "旧推荐如下 <skill-hub-picks>{}</skill-hub-picks>" }] } },
+] } };
+const ctxText = conversationContextText(contextChat);
+assert.ok(ctxText.includes("审查刚改的代码"));
+assert.ok(ctxText.includes("我先看看改动和测试"));
+assert.ok(!ctxText.includes("你是技能中心的选技能助手"));
+assert.ok(!ctxText.includes("skill-hub-picks"), "旧的帮我选请求与回复不能再次进入本地召回上下文");
+const rankedForReview = rankRecommendationCandidates("", mockCatalog, contextChat, 3);
+assert.ok(rankedForReview.includes("code-review"), "代码应从最近对话中召回代码审查：" + rankedForReview.join(","));
+const rankedForDraft = rankRecommendationCandidates("先设计接口和代码结构", mockCatalog, null, 3);
+assert.ok(rankedForDraft.includes("td-architect"), "代码应从输入框草稿中召回架构先行：" + rankedForDraft.join(","));
+assert.equal(rankRecommendationCandidates("", mockCatalog, null, 3).length, 0, "没有草稿也没有上下文时不应盲目召回或调用 Agent");
+const parsedBest = parseRecommendationReply("先定方案再拆单。\n<skill-hub-picks>\n" + JSON.stringify({ summary: "先定方案再拆单", picks: [{ name: "td-architect", reason: "先设计接口" }, { name: "/code-review", reason: "复查实现" }, { name: "架构先行", reason: "重复标题应忽略" }, { name: "不存在的技能", reason: "忽略" }, { name: "third-party", reason: "外部参考" }, { name: "td-sharpen", reason: "超过三项应截断" }] }) + "\n</skill-hub-picks>", mockCatalog)!;
+assert.equal(parsedBest.valid, true);
+assert.equal(parsedBest.summary, "先定方案再拆单");
+same(parsedBest.picks, [
+  { name: "td-architect", reason: "先设计接口" },
+  { name: "code-review", reason: "复查实现" },
+  { name: "third-party", reason: "外部参考" },
+]);
+same(parseRecommendationReply("普通回答，没有结构化块", mockCatalog), null);
+assert.equal(parseRecommendationReply("<skill-hub-picks>{bad json}</skill-hub-picks>", mockCatalog)!.valid, false);
+const noPick = parseRecommendationReply("<skill-hub-picks>" + JSON.stringify({ summary: "现有技能里缺少直接适用的部署与监控能力", picks: [] }) + "</skill-hub-picks>", mockCatalog)!;
+assert.equal(noPick.valid, true, "通用场景下没有足够匹配的技能时允许不选，不硬凑");
+same(noPick.picks, []);
+assert.equal(parseRecommendationReply("<skill-hub-picks>{\"picks\":[]}</skill-hub-picks>", mockCatalog)!.valid, false, "空结果必须带 summary 说明缺口");
+const fencedFallback = parseRecommendationReply("```skill-hub-picks\n{\"picks\":[\"td-sharpen\"]}\n```", mockCatalog)!;
+same(fencedFallback.picks, [{ name: "td-sharpen", reason: "" }]);
+
+const pickReply = "先看清楚再动手。\n<skill-hub-picks>\n" + JSON.stringify({ summary: "先谋后动，再实现与复查", picks: [{ name: "td-architect", reason: "先定接口与数据流" }, { name: "code-review", reason: "实现后双轴复查" }, { name: "third-party", reason: "外部数据源参考" }] }) + "\n</skill-hub-picks>";
+const fakeNow = Date.now();
+const fakeChat = { nodes: { values: () => [
+  { kind: "assistant-step", anchorSeq: 9, data: { status: "settled", time: fakeNow, blocks: [{ kind: "text", text: pickReply }] } },
+  { kind: "tool-result", anchorSeq: 8, data: {} },
+  { kind: "assistant-step", anchorSeq: 7, data: { status: "settled", time: fakeNow - 1000, blocks: [{ kind: "reasoning", text: "思考" }, { kind: "tool-call", callId: "1", name: "read", argsRaw: "{}" }] } },
+] } };
+const replies = assistantRepliesFromChat(fakeChat);
+same(replies.map((reply: any) => [reply.seq, reply.status, reply.hasToolCall, reply.text.includes("skill-hub-picks")]), [[7, "settled", true, false], [9, "settled", false, true]]);
+
+const pickActions: string[] = [];
+let sentPrompt = "";
+G.catalog = mockCatalog;
+G.activeCat = "code"; G.activeTag = "poteto"; G.query = "sharpen"; G.showHidden = false; G.picker = true;
+G.recommendation = null;
+G.draft = "先设计接口，再审查代码，并参考第三方扩展";
+G.composerActions = {
+  setDraft(text: string) { pickActions.push("setDraft"); sentPrompt = text; G.draft = text; },
+  persistDraft() { pickActions.push("persistDraft"); },
+  submit() { pickActions.push("submit"); G.picker = false; },
+};
+requestSkillPicks();
+same(pickActions, ["setDraft", "persistDraft", "submit"]);
+assert.match(sentPrompt, /先设计接口，再审查代码，并参考第三方扩展/);
+assert.match(sentPrompt, /<skill-hub-picks>/);
+assert.equal(G.recommendation?.status, "waiting");
+assert.equal(G.recommendation?.active, false);
+assert.ok((G.recommendation?.candidateCount || 0) > 0 && (G.recommendation?.candidateCount || 0) <= 10);
+assert.equal(G.recommendation?.candidateNames.includes("td-architect"), true);
+assert.equal(G.recommendation?.candidateNames.includes("code-review"), true);
+assert.equal(G.recommendation?.candidateNames.includes("third-party"), true);
+assert.ok(!sentPrompt.includes("td-hidden"));
+const sentLines = sentPrompt.split("\n").filter((line) => line.startsWith("- "));
+assert.equal(sentLines.length, G.recommendation?.candidateCount, "发给 Agent 的候选行数应等于本地短名单数量，而不是整份目录");
+syncRecommendationFromConversation(fakeChat);
+assert.equal(G.recommendation?.status, "done");
+assert.equal(G.recommendation?.active, true);
+assert.equal(G.recommendation?.summary, "先谋后动，再实现与复查");
+same(G.recommendation?.picks.map((pick: any) => pick.name), ["td-architect", "code-review", "third-party"]);
+same([G.activeCat, G.activeTag, G.query, G.showHidden], ["all", "all", "", false]);
+const recModel = browseModel(mockCatalog, G);
+assert.equal(recModel.recommendationActive, true);
+same(names(recModel.matches), ["td-architect", "third-party", "code-review"]);
+same(recModel.groups.map((group: any) => [group.category.id, names(group.items)]), [["workflow", ["td-architect"]], ["verify", ["third-party", "code-review"]]]);
+assert.ok(recModel.filterNotes.includes("帮你选 · Agent 推荐"));
+const emptyRecModel = browseModel(mockCatalog, { ...G, recommendation: { ...G.recommendation!, picks: [], active: true } });
+assert.equal(emptyRecModel.recommendationActive, true);
+same(names(emptyRecModel.matches), []);
+const recCard = renderSkill(skills[0], { recommendation: { rank: 1, reason: "先定接口与数据流" } });
+assert.ok(text(recCard.tree).includes("推荐 #1"));
+assert.ok(text(recCard.tree).includes("先定接口与数据流"));
+assert.ok(recCard.nodes.find((node) => node.type === "button" && String(node.props.className).includes("skh-card-main"))!.props["aria-label"].includes("Agent 推荐第 1 位：先定接口与数据流"));
+G.recommendation = { status: "waiting", picks: [], summary: "", error: null, baselineSeq: 0, startedAt: fakeNow + 5000, requestId: 99, active: false, draftUsed: "", candidateNames: ["td-architect"], candidateCount: 1 };
+syncRecommendationFromConversation(fakeChat);
+assert.equal(G.recommendation.status, "waiting", "开始请求之前的旧回复不能当成这次推荐结果");
+clearRecommendation();
+assert.equal(G.recommendation, null);
+
+let zeroCalls = 0;
+G.draft = "";
+G.composerActions = { setDraft() { zeroCalls += 1; }, persistDraft() { zeroCalls += 1; }, submit() { zeroCalls += 1; } };
+requestSkillPicks();
+assert.equal(zeroCalls, 0, "没有草稿与上下文时由代码直接给出空推荐，不调用 Agent、不消耗会话上下文");
+assert.equal(G.recommendation?.status, "done");
+assert.equal(G.recommendation?.candidateCount, 0);
+same(G.recommendation?.picks, []);
+assert.match(G.recommendation?.summary || "", /没有调用 Agent/);
+assert.match(G.recommendation?.summary || "", /输入框为空/);
+clearRecommendation();
+G.draft = "";
+
 G.composerActions = null;
 assert.equal(insertCommand("td-why").ok, false);
 
@@ -562,4 +690,4 @@ assert.equal(effects, 3);
 for (const cleanup of cleanups) cleanup?.();
 assert.equal(disposers, 2);
 assert.deepEqual(registered, ["conversation.input.left", "conversation.input.overlay"]);
-console.log("CLIENT_SMOKE_OK: ordered cards, original descriptions, inline edit/category/move/remove/restore controls, read-only edit entry, hidden view, busy and boundary states, editor loading/dirty/saving/conflict/discard states, file tree, structured description/whenToUse/invocation/body editing, per-field and companion-file translation entries, structured validation, raw mode, switch-file confirmation, Ctrl+S, native insertion, usage-bump catalog refresh, idempotent command merge, whole-draft fallback, two slots");
+console.log("CLIENT_SMOKE_OK: ordered cards, original descriptions, inline edit/category/move/remove/restore controls, read-only edit entry, hidden view, busy and boundary states, editor loading/dirty/saving/conflict/discard states, file tree, structured description/whenToUse/invocation/body editing, per-field and companion-file translation entries, structured validation, raw mode, switch-file confirmation, Ctrl+S, native insertion, usage-bump catalog refresh, AI skill picks prompt/reply parsing/filtering, idempotent command merge, whole-draft fallback, two slots");

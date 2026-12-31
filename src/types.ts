@@ -151,6 +151,8 @@ export interface ComposerActions {
   captureInsertion?: () => { draftRev?: number; start?: number; end?: number };
   insertText?: (text: string, options?: { draftRev?: number; start?: number; end?: number }) => unknown;
   setDraft?: (text: string) => unknown;
+  persistDraft?: () => unknown;
+  submit?: () => unknown;
 }
 
 export interface NameCount {

@@ -20,17 +20,32 @@ interface EditorHandlers {
   onModeChange: (mode: "structured" | "raw") => void; onTranslate: (field: EditorTranslateField) => void; onSelectFile: (file: string) => void;
   onSave: () => void; onContinue: () => void; onDiscard: () => void;
 }
-interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number; editor: EditorSession | null }
+interface SkillPick { name: string; reason: string }
+interface RecommendationState {
+  status: "waiting" | "done" | "error";
+  picks: SkillPick[];
+  summary: string;
+  error: string | null;
+  baselineSeq: number;
+  startedAt: number;
+  requestId: number;
+  active: boolean;
+  draftUsed: string;
+  candidateNames: string[];
+  candidateCount: number;
+}
+interface AssistantReply { seq: number; time: number; status: string; text: string; hasToolCall: boolean }
+interface ClientGlobals extends HubStateView { catalog: Catalog | null; loading: boolean; error: string | null; picker: boolean; toast: Toast | null; cwd: string | null; draft: string; composerActions: ComposerActions | null; lastLoadedAt: number; editor: EditorSession | null; recommendation: RecommendationState | null }
 type CommandHit = { start: number; end: number };
 type Tone = { color: string; soft: string };
 interface PanelPosition { left: number; bottom: number; width: number; height: number }
-interface SkillCardProps { skill: SkillView; category: CatalogCategory; categories: CatalogCategory[]; tone: Tone; busy: boolean; canMoveUp: boolean; canMoveDown: boolean; onPick: () => void; onEdit: () => void; onMove: (direction: -1 | 1) => void; onCategory: (categoryId: string) => void; onRemove: () => void; onRestore: () => void }
+interface SkillCardProps { skill: SkillView; category: CatalogCategory; categories: CatalogCategory[]; tone: Tone; busy: boolean; recommendation?: { rank: number; reason: string } | null; canMoveUp: boolean; canMoveDown: boolean; onPick: () => void; onEdit: () => void; onMove: (direction: -1 | 1) => void; onCategory: (categoryId: string) => void; onRemove: () => void; onRestore: () => void }
 interface BrowseTag extends SkillTagInfo { count: number; total: number }
 interface SkillGroupView { category: CatalogCategory; items: SkillView[] }
 interface BrowseModel {
   categories: CatalogCategory[]; visible: SkillView[]; hiddenSkills: SkillView[]; hiddenCount: number; showingRemoved: boolean; needle: string; activeId: string; activeTag: string; scoped: SkillView[];
   tags: BrowseTag[]; matches: SkillView[]; activeTagInfo: SkillTagInfo | null; filterNotes: string[]; groups: SkillGroupView[];
-  activeCategory: CatalogCategory | null; activeTone: Tone; totalVisible: number;
+  activeCategory: CatalogCategory | null; activeTone: Tone; totalVisible: number; recommendationActive: boolean;
 }
 interface HubApi { ok?: boolean; error?: { message?: string }; value?: unknown }
 interface HubSlotContext { get?(name: string): unknown; effect(callback: () => unknown, label?: string): unknown; slots: { inject(name: string, callback: () => unknown): unknown; register(options: { name: string; id: string; order: number; label?: () => string }, component: unknown): unknown } }
@@ -65,9 +80,12 @@ window.__ModuleLoader__.load({
       composerActions: null,
       lastLoadedAt: 0,
       editor: null,
+      recommendation: null,
     };
     const listeners = new Set<() => void>();
     let toastTimer: ReturnType<typeof setTimeout> | undefined;
+    let recommendationTimer: ReturnType<typeof setTimeout> | undefined;
+    let conversationSnapshot: unknown = null;
     let loadSeq = 0;
     let editorSeq = 0;
     let currentLoad: Promise<Catalog | null> | null = null;
@@ -682,7 +700,7 @@ window.__ModuleLoader__.load({
       return next;
     }
 
-    function browseModel(catalog: Catalog | null | undefined, state: HubStateView): BrowseModel {
+    function browseModel(catalog: Catalog | null | undefined, state: HubStateView & { recommendation?: RecommendationState | null }): BrowseModel {
       const categories = catalog ? catalog.categories : [];
       const all = catalog ? catalog.skills : [];
       const visible = all.filter((skill) => !skill.hidden);
@@ -691,7 +709,11 @@ window.__ModuleLoader__.load({
       const needle = String(state.query || "").trim().toLowerCase();
       const activeId = state.activeCat !== "all" && categories.some((c) => c.id === state.activeCat) ? state.activeCat : "all";
       const activeTag: SkillKind | "all" = !showingRemoved && state.activeTag !== "all" && isKindTag(state.activeTag) ? state.activeTag : "all";
-      const source = showingRemoved ? hiddenSkills : visible;
+      const recommendation = state.recommendation;
+      const recommendationActive = !showingRemoved && recommendation?.status === "done" && recommendation.active === true && Array.isArray(recommendation.picks);
+      const recommendedNames = recommendationActive ? new Set(recommendation!.picks.map((pick) => pick.name)) : null;
+      const sourceVisible = recommendedNames ? visible.filter((skill) => recommendedNames.has(skill.name)) : visible;
+      const source = showingRemoved ? hiddenSkills : sourceVisible;
       const scoped = source.filter((skill) => {
         if (activeId !== "all" && skill.categoryId !== activeId) return false;
         if (!needle) return true;
@@ -700,11 +722,12 @@ window.__ModuleLoader__.load({
       const tags = KIND_TAG_ORDER.map((id) => ({
         ...KIND_TAGS[id],
         count: scoped.filter((skill) => skill.kind === id).length,
-        total: visible.filter((skill) => skill.kind === id).length,
+        total: sourceVisible.filter((skill) => skill.kind === id).length,
       })).filter((tag) => tag.total > 0);
       const matches = activeTag === "all" ? scoped : scoped.filter((skill) => skill.kind === activeTag);
       const activeTagInfo = activeTag === "all" ? null : KIND_TAGS[activeTag];
       const filterNotes: string[] = [];
+      if (recommendationActive) filterNotes.push("帮你选 · Agent 推荐");
       if (needle) filterNotes.push(`关键词「${String(state.query).trim()}」`);
       if (activeTagInfo) filterNotes.push(`标签「${activeTagInfo.label}」`);
       const groups = categories.map((category) => ({
@@ -713,7 +736,312 @@ window.__ModuleLoader__.load({
       })).filter((group) => group.items.length > 0 && (activeId === "all" || group.category.id === activeId));
       const activeCategory = activeId === "all" ? null : categories.find((c) => c.id === activeId) ?? null;
       const activeTone = activeCategory ? toneFor(catalog, activeCategory.id) : { color: "#4F6EF7", soft: "rgba(79,110,247,.12)" };
-      return { categories, visible, hiddenSkills, hiddenCount: hiddenSkills.length, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible: visible.length };
+      return { categories, visible, hiddenSkills, hiddenCount: hiddenSkills.length, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible: sourceVisible.length, recommendationActive };
+    }
+
+    function invocationLabel(skill: SkillView): string {
+      if (skill.userInvocable === false) return "仅 Agent 自动调用";
+      if (skill.modelInvocable === false) return "仅用户手动调用";
+      return "双向可用";
+    }
+
+    function assistantRepliesFromChat(chat: unknown): AssistantReply[] {
+      const snapshot = chat && typeof chat === "object" ? chat as { nodes?: { values?: () => unknown } } : null;
+      if (!snapshot || !snapshot.nodes || typeof snapshot.nodes.values !== "function") return [];
+      let rawNodes: unknown;
+      try { rawNodes = snapshot.nodes.values(); } catch (_) { return []; }
+      const replies: AssistantReply[] = [];
+      for (const raw of Array.from(Array.isArray(rawNodes) ? rawNodes : [])) {
+        const node = raw as { kind?: unknown; anchorSeq?: unknown; data?: Record<string, unknown> } | null;
+        if (!node || node.kind !== "assistant-step" || !node.data) continue;
+        const data = node.data;
+        const finalNode = data.finalNode && typeof data.finalNode === "object" ? data.finalNode as Record<string, unknown> : null;
+        const rawBlocks = Array.isArray(data.blocks) ? data.blocks : (finalNode && Array.isArray(finalNode.blocks) ? finalNode.blocks : []);
+        const blocks = rawBlocks as Array<{ kind?: unknown; text?: unknown }>;
+        const text = blocks.filter((block) => block && block.kind === "text" && typeof block.text === "string").map((block) => String(block.text)).join("");
+        const hasToolCall = blocks.some((block) => block && block.kind === "tool-call");
+        const seq = Number(node.anchorSeq) || Number(finalNode && finalNode.seq) || 0;
+        const time = Number(data.time) || Number(finalNode && finalNode.time) || 0;
+        replies.push({ seq, time, status: typeof data.status === "string" ? data.status : "", text, hasToolCall });
+      }
+      replies.sort((a, b) => a.seq - b.seq || a.time - b.time);
+      return replies;
+    }
+
+    const RECOMMENDATION_CANDIDATE_LIMIT = 10;
+    const RECOMMENDATION_STOP_TERMS = new Set([
+      "的", "了", "和", "与", "及", "或", "在", "是", "有", "为", "把", "被", "就", "也", "都", "还", "要", "会", "能", "可", "让", "给", "对", "到", "从", "向", "用", "以", "及", "等", "吗", "呢", "吧", "啊", "呀",
+      "这个", "那个", "这些", "那些", "一个", "一些", "一下", "一点", "可以", "能够", "应该", "必须", "需要", "进行", "使用", "以及", "然后", "如果", "但是", "而且", "或者", "并且", "因为", "所以", "关于", "对于", "我们", "你们", "他们", "当前", "用户", "问题", "方式", "时候", "已经", "不是", "没有", "通过", "尽量", "更多", "什么", "如何", "怎么", "哪些", "是否", "只是", "还是", "就是", "直接", "真正", "具体", "主要", "相关", "这个", "那个", "能不", "不能",
+      "the", "and", "for", "with", "this", "that", "from", "into", "your", "you", "are", "was", "were", "will", "can", "could", "should", "would", "use", "when", "what", "how", "not", "but", "its", "it's", "has", "have", "had", "than", "then", "also", "only", "more", "most", "all", "any", "our", "their", "they", "them", "there", "here",
+    ]);
+    const RECOMMENDATION_ALIASES: Record<string, string[]> = {
+      "上下文": ["上下文", "context"], "提示词": ["提示词", "prompt"], "代码": ["代码", "code"], "测试": ["测试", "test"], "审查": ["审查", "review"], "评审": ["审查", "review"],
+      "调试": ["调试", "debug", "根因"], "报错": ["错误", "debug", "bug"], "文档": ["文档", "docs", "readme"], "写作": ["写作", "文档", "writing"], "翻译": ["翻译", "translat"],
+      "图表": ["图表", "diagram"], "界面": ["界面", "ui", "genui"], "页面": ["页面", "page", "界面"], "技能": ["技能", "skill"], "插件": ["插件", "plugin"], "安装": ["安装", "install"],
+      "训练": ["训练", "train", "finetune"], "模型": ["模型", "model"], "部署": ["部署", "deploy"], "沙箱": ["沙箱", "sandbox"], "搜索": ["搜索", "search"], "记忆": ["记忆", "memory"],
+      "知识库": ["知识库", "knowledge"], "视频": ["视频", "video"], "进度": ["进度", "ketchup"], "复盘": ["复盘", "retro"], "交接": ["交接", "handoff"], "计划": ["计划", "plan", "spec", "ticket"],
+      "架构": ["架构", "architecture", "design"], "重构": ["重构", "refactor", "design"], "性能": ["性能", "benchmark", "performance"], "安全": ["安全", "acl", "security"], "提交": ["提交", "pr", "commit"], "发布": ["发布", "pr", "badge", "release"],
+    };
+
+    function conversationContextText(chat: unknown): string {
+      const snapshot = chat && typeof chat === "object" ? chat as { nodes?: { values?: () => unknown } } : null;
+      if (!snapshot || !snapshot.nodes || typeof snapshot.nodes.values !== "function") return "";
+      let rawNodes: unknown;
+      try { rawNodes = snapshot.nodes.values(); } catch (_) { return ""; }
+      const blockText = (value: unknown): string => {
+        if (typeof value === "string") return value;
+        if (!Array.isArray(value)) return "";
+        return value.map((raw) => {
+          if (typeof raw === "string") return raw;
+          const block = raw && typeof raw === "object" ? raw as { type?: unknown; kind?: unknown; text?: unknown } : null;
+          return block && (block.type === "text" || block.kind === "text") && typeof block.text === "string" ? block.text : "";
+        }).join(" ");
+      };
+      const messages: Array<{ seq: number; text: string }> = [];
+      for (const raw of Array.from(Array.isArray(rawNodes) ? rawNodes : [])) {
+        const node = raw as { kind?: unknown; anchorSeq?: unknown; data?: Record<string, unknown> } | null;
+        if (!node || !node.data) continue;
+        let text = "";
+        if (node.kind === "user" || node.kind === "steering" || node.kind === "input-message") {
+          text = blockText(node.data.content ?? node.data.text);
+        } else if (node.kind === "assistant-step") {
+          text = blockText(node.data.blocks);
+        } else continue;
+        text = text.trim();
+        if (!text || text.includes("<skill-hub-picks>") || text.startsWith("你是技能中心的选技能助手")) continue;
+        messages.push({ seq: Number(node.anchorSeq) || 0, text: text.slice(0, 1600) });
+      }
+      return messages.sort((a, b) => a.seq - b.seq).slice(-6).map((message) => message.text).join("\n");
+    }
+
+    function collectRecommendationTerms(text: string, weight: number, output: Map<string, number>): void {
+      const lower = String(text || "").toLowerCase();
+      const add = (term: string, score: number) => {
+        if (term.length < 2 || RECOMMENDATION_STOP_TERMS.has(term)) return;
+        output.set(term, Math.max(output.get(term) || 0, score));
+      };
+      for (const match of lower.matchAll(/[a-z0-9][a-z0-9+#._-]{1,}/g)) add(match[0].replace(/[._-]+$/, ""), weight);
+      for (const match of lower.matchAll(/[\u3400-\u9fff]{2,}/g)) {
+        const segment = match[0];
+        for (let index = 0; index < segment.length - 1; index += 1) add(segment.slice(index, index + 2), weight);
+        for (const size of [3, 4, 6]) {
+          for (let index = 0; index + size <= segment.length; index += 1) add(segment.slice(index, index + size), weight * 0.8);
+        }
+      }
+      for (const [intent, aliases] of Object.entries(RECOMMENDATION_ALIASES)) {
+        if (!lower.includes(intent)) continue;
+        for (const alias of aliases) add(alias, weight * 1.35);
+      }
+    }
+
+    function rankRecommendationCandidates(draft: string, catalog: Catalog, chat: unknown, limit: number = RECOMMENDATION_CANDIDATE_LIMIT): string[] {
+      const visible = catalog.skills.filter((skill) => !skill.hidden);
+      if (!visible.length) return [];
+      const context = conversationContextText(chat);
+      const terms = new Map<string, number>();
+      collectRecommendationTerms(draft, 2.2, terms);
+      if (context) collectRecommendationTerms(context, 1, terms);
+      if (!terms.size) return [];
+      const categoryNames = new Map(catalog.categories.map((category) => [category.id, category.name.toLowerCase()]));
+      const query = `${draft || ""}\n${context}`.toLowerCase();
+      const scored = visible.map((skill, index) => {
+        const title = skill.title.toLowerCase();
+        const summary = String(skill.summary || "").toLowerCase();
+        const example = String(skill.example || "").toLowerCase();
+        const category = categoryNames.get(skill.categoryId) || "";
+        let score = 0;
+        for (const [term, weight] of terms) {
+          let hit = 0;
+          if (title.includes(term)) hit = Math.max(hit, 4);
+          if (skill.name.toLowerCase().includes(term)) hit = Math.max(hit, 3);
+          if (summary.includes(term)) hit = Math.max(hit, 1.8);
+          if (example.includes(term)) hit = Math.max(hit, 1.1);
+          if (category.includes(term)) hit = Math.max(hit, 0.5);
+          score += weight * hit;
+        }
+        if (skill.name.length >= 2 && query.includes(skill.name.toLowerCase())) score += 25;
+        if (skill.title.length >= 2 && query.includes(title)) score += 12;
+        return { skill, score, index };
+      }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score || (b.skill.usageCount || 0) - (a.skill.usageCount || 0) || a.index - b.index);
+      if (!scored.length) return [];
+      const target = Math.min(Math.max(1, limit), scored.length);
+      const chosen: typeof scored = [];
+      const names = new Set<string>();
+      const take = (item: typeof scored[number]) => { if (chosen.length < target && !names.has(item.skill.name)) { chosen.push(item); names.add(item.skill.name); } };
+      for (const item of scored.slice(0, Math.max(0, target - 2))) take(item);
+      const kinds = new Set(chosen.map((item) => item.skill.kind));
+      for (const item of scored) { if (!kinds.has(item.skill.kind)) { take(item); kinds.add(item.skill.kind); } }
+      for (const item of scored) take(item);
+      return chosen.map((item) => item.skill.name);
+    }
+
+    function buildRecommendationPrompt(draft: string, catalog: Catalog, avoidNames: readonly string[] = [], candidateNames?: readonly string[]): string {
+      const categories = new Map(catalog.categories.map((category) => [category.id, category.name]));
+      const allowed = candidateNames ? new Set(candidateNames) : null;
+      const candidates = catalog.skills.filter((skill) => !skill.hidden && (!allowed || allowed.has(skill.name)));
+      const allowedNames = new Set(candidates.map((skill) => skill.name));
+      const directory = candidates.map((skill) => {
+        const summary = String(skill.summary || "").replace(/\s+/g, " ").trim().slice(0, 100);
+        const sourceLabel = (KIND_TAGS[skill.kind] || KIND_TAGS.installed).label;
+        return `- ${skill.name} | ${skill.title} | ${sourceLabel} | ${invocationLabel(skill)} | ${summary}`;
+      }).join("\n");
+      const draftText = String(draft || "").trim();
+      const lines = [
+        "你是技能中心选技能助手。只做推荐：不执行任务，不调用技能。请结合当前项目文档（可读，勿改）、对话上下文和输入框草稿，从下面代码预筛的候选中选 1–3 个最直接、最高效、能推进当前任务的技能。具体工具优先；审查/测试流程/规划/复盘/教学/路由等元技能只在明确需要时选，不堆流程。所有来源一视同仁，不合适就少选或让 picks 为空。",
+      ];
+      const avoid = Array.from(new Set(avoidNames.map((name) => String(name || "").trim()).filter((name) => allowedNames.has(name))));
+      if (avoid.length) lines.push(`上一轮推荐（${avoid.join("、")}）用户嫌不够高效，勿原样重复，改推更短链路。`);
+      lines.push(
+        `输入框草稿：${draftText || "（空，依据对话与项目上下文推断）"}`,
+        "候选（name | 标题 | 来源 | 调用方式 | 说明）：",
+        directory || "（无候选）",
+        "只输出下面格式，不要解释：<skill-hub-picks>{\"summary\":\"≤30字\",\"picks\":[{\"name\":\"候选name\",\"reason\":\"≤25字\"}]}</skill-hub-picks>",
+      );
+      return lines.join("\n");
+    }
+
+    function parseRecommendationReply(text: string, catalog: Catalog | null): { summary: string; picks: SkillPick[]; valid: boolean } | null {
+      const source = String(text || "");
+      const tagged = Array.from(source.matchAll(/<skill-hub-picks>\s*([\s\S]*?)\s*<\/skill-hub-picks>/gi));
+      const fenced = Array.from(source.matchAll(/```(?:skill-hub-picks|skillhub-picks)\s*\r?\n([\s\S]*?)```/gi));
+      const block = tagged.length ? tagged[tagged.length - 1]![1] : (fenced.length ? fenced[fenced.length - 1]![1] : undefined);
+      if (block === undefined) return null;
+      let raw = String(block).trim().replace(/^```(?:json|jsonc)?\s*/i, "").replace(/```\s*$/, "").trim();
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); } catch (_) { return { summary: "", picks: [], valid: false }; }
+      const root = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+      const rawPicks = Array.isArray(parsed) ? parsed : (root && Array.isArray(root.picks) ? root.picks : (root && Array.isArray(root.recommendations) ? root.recommendations : null));
+      if (!rawPicks) return { summary: "", picks: [], valid: false };
+      const available = (catalog ? catalog.skills : []).filter((skill) => !skill.hidden);
+      const byName = new Map(available.map((skill) => [skill.name, skill]));
+      const byTitle = new Map(available.map((skill) => [skill.title, skill]));
+      const seen = new Set<string>();
+      const picks: SkillPick[] = [];
+      for (const rawPick of rawPicks) {
+        if (picks.length >= 3) break;
+        const entry = typeof rawPick === "string" ? { name: rawPick, reason: "" } : (rawPick && typeof rawPick === "object" ? rawPick as Record<string, unknown> : null);
+        if (!entry) continue;
+        const requested = typeof entry.name === "string" ? entry.name.trim() : "";
+        if (!requested) continue;
+        const skill = byName.get(requested.replace(/^\/+/, "")) || byTitle.get(requested);
+        if (!skill || seen.has(skill.name)) continue;
+        seen.add(skill.name);
+        const reason = typeof entry.reason === "string" ? entry.reason.replace(/\s+/g, " ").trim().slice(0, 240) : "";
+        picks.push({ name: skill.name, reason });
+      }
+      const summary = root && typeof root.summary === "string" ? root.summary.replace(/\s+/g, " ").trim().slice(0, 400) : "";
+      const explicitlyEmpty = rawPicks.length === 0 && summary.length > 0;
+      return { summary, picks, valid: picks.length > 0 || explicitlyEmpty };
+    }
+
+    function syncRecommendationFromConversation(chat: unknown): void {
+      const rec = G.recommendation;
+      if (!rec || rec.status !== "waiting") return;
+      const replies = assistantRepliesFromChat(chat);
+      const fresh = replies.filter((reply) => reply.seq > rec.baselineSeq && (reply.time === 0 || reply.time >= rec.startedAt - 2000));
+      const candidateCatalog = G.catalog && rec.candidateNames.length
+        ? { ...G.catalog, skills: G.catalog.skills.filter((skill) => rec.candidateNames.includes(skill.name)) }
+        : G.catalog;
+      let parsedResult: ReturnType<typeof parseRecommendationReply> = null;
+      for (const reply of fresh) {
+        if (reply.status !== "settled") continue;
+        const parsed = parseRecommendationReply(reply.text, candidateCatalog);
+        if (parsed) parsedResult = parsed;
+      }
+      if (parsedResult) {
+        if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
+        if (parsedResult.valid) {
+          rec.status = "done";
+          rec.picks = parsedResult.picks;
+          rec.summary = parsedResult.summary;
+          rec.error = null;
+          rec.active = true;
+          G.activeCat = "all";
+          G.activeTag = "all";
+          G.query = "";
+          G.showHidden = false;
+        } else {
+          rec.status = "error";
+          rec.error = "Agent 已回复，但推荐块里的技能名都不在当前目录中，无法应用。请再点一次「帮我选」。";
+          rec.active = false;
+        }
+        return;
+      }
+      const settled = fresh.filter((reply) => reply.status === "settled" && !reply.hasToolCall && reply.text.trim().length > 0);
+      const latest = settled[settled.length - 1];
+      if (latest && !/<skill-hub-picks>|```(?:skill-hub-picks|skillhub-picks)/i.test(latest.text)) {
+        if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
+        rec.status = "error";
+        rec.error = "Agent 已回复，但没有返回约定的推荐格式。请再点一次「帮我选」重试。";
+        rec.active = false;
+      }
+    }
+
+    function clearRecommendation(): void {
+      if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
+      G.recommendation = null;
+      emit();
+    }
+
+    function requestSkillPicks(): void {
+      if (G.recommendation?.status === "waiting") return;
+      const catalog = G.catalog;
+      if (!catalog) { notify("技能目录还在加载，请稍后重试。", "error"); return; }
+      const draft = String(G.draft || "").trim() || (G.recommendation?.draftUsed || "");
+      const previousPicks = G.recommendation?.status === "done" ? G.recommendation.picks.map((pick) => pick.name) : [];
+      const candidateNames = rankRecommendationCandidates(draft, catalog, conversationSnapshot, RECOMMENDATION_CANDIDATE_LIMIT);
+      const requestId = (G.recommendation?.requestId || 0) + 1;
+      const baselineSeq = assistantRepliesFromChat(conversationSnapshot).reduce((max, reply) => Math.max(max, reply.seq), 0);
+      if (!candidateNames.length) {
+        if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
+        const hasSignal = Boolean(draft || conversationContextText(conversationSnapshot).trim());
+        G.recommendation = {
+          status: "done", picks: [], summary: hasSignal ? "代码预筛没有找到与当前上下文明显匹配的技能，这次没有调用 Agent，节省了上下文。可以补充更具体的需求或查看全部技能。" : "输入框为空，对话上下文也不足以判断需求，这次没有调用 Agent。先写下你想做的事再点「帮我选」。", error: null,
+          baselineSeq, startedAt: Date.now(), requestId, active: true, draftUsed: draft, candidateNames: [], candidateCount: 0,
+        };
+        G.activeCat = "all"; G.activeTag = "all"; G.query = ""; G.showHidden = false;
+        emit();
+        return;
+      }
+      const actions = G.composerActions;
+      if (!actions || typeof actions.setDraft !== "function") { notify("当前输入框不可用，无法把请求发给 Agent。", "error"); return; }
+      const prompt = buildRecommendationPrompt(draft, catalog, previousPicks, candidateNames);
+      const state: RecommendationState = { status: "waiting", picks: [], summary: "", error: null, baselineSeq, startedAt: Date.now(), requestId, active: false, draftUsed: draft, candidateNames, candidateCount: candidateNames.length };
+      G.recommendation = state;
+      if (recommendationTimer) { clearTimeout(recommendationTimer); recommendationTimer = undefined; }
+      try {
+        actions.setDraft(prompt);
+        actions.persistDraft?.();
+      } catch (error) {
+        state.status = "error";
+        state.error = "无法把请求写进输入框：" + (error instanceof Error ? error.message : "未知错误");
+        emit();
+        return;
+      }
+      if (typeof actions.submit !== "function") {
+        G.recommendation = null;
+        notify("选技能请求已放进输入框，请按 Enter 发送给 Agent。", "info");
+        emit();
+        return;
+      }
+      try {
+        actions.submit();
+      } catch (error) {
+        state.status = "error";
+        state.error = "无法把请求发给当前会话：" + (error instanceof Error ? error.message : "未知错误");
+        emit();
+        return;
+      }
+      recommendationTimer = setTimeout(() => {
+        const current = G.recommendation;
+        if (current && current.requestId === requestId && current.status === "waiting") {
+          current.status = "error";
+          current.error = "等待 Agent 回复超时。请确认当前会话没有被阻塞，再点一次「帮我选」。";
+          current.active = false;
+          emit();
+        }
+      }, 120000);
+      emit();
     }
 
     function centerPanel(viewWidth: number, viewHeight: number): PanelPosition {
@@ -758,6 +1086,14 @@ window.__ModuleLoader__.load({
       try {
         if (typeof props.useSession === "function") sessionState = props.useSession((state: any) => state || null);
       } catch (_) { sessionState = null; }
+      let chatSnapshot: unknown = null;
+      try {
+        if (typeof props.useConversation === "function") chatSnapshot = props.useConversation((state: any) => {
+          try { return state && state.views && typeof state.views.get === "function" ? state.views.get("chat") : null; } catch (_) { return null; }
+        });
+      } catch (_) { chatSnapshot = null; }
+      conversationSnapshot = chatSnapshot || null;
+      syncRecommendationFromConversation(chatSnapshot);
       if (props.inputActions) G.composerActions = props.inputActions;
       const meta = sessionState && sessionState.meta && typeof sessionState.meta === "object" ? sessionState.meta : {};
       const sessionHeader = sessionState && sessionState.header && typeof sessionState.header === "object" ? sessionState.header : {};
@@ -818,10 +1154,13 @@ window.__ModuleLoader__.load({
       }
 
       const catalog = g.catalog;
-      const { categories, visible, hiddenSkills, hiddenCount, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible } = browseModel(catalog, g);
+      const { categories, visible, hiddenSkills, hiddenCount, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible, recommendationActive } = browseModel(catalog, g);
       const pageSize = showingRemoved ? hiddenCount : totalVisible;
-      const hasFilter = Boolean(needle) || activeId !== "all" || activeTag !== "all";
-      const resetFilters = () => { G.query = ""; G.activeCat = "all"; G.activeTag = "all"; emit(); };
+      const hasFilter = Boolean(needle) || activeId !== "all" || activeTag !== "all" || recommendationActive;
+      const resetFilters = () => {
+        G.query = ""; G.activeCat = "all"; G.activeTag = "all";
+        if (G.recommendation?.active) clearRecommendation(); else emit();
+      };
       const toggleRemoved = () => { G.showHidden = !G.showHidden; G.activeCat = "all"; G.activeTag = "all"; emit(); };
 
       async function runAction(key: string, path: string, body: unknown, success?: string, after?: () => void): Promise<void> {
@@ -877,9 +1216,47 @@ window.__ModuleLoader__.load({
         if (activeTag !== "all" || needle || activeId !== "all") {
           tagButtons.push(h("button", { type: "button", className: "skh-filterclear", onClick: resetFilters }, "清空筛选"));
         }
+        const picking = g.recommendation?.status === "waiting";
         tagbar = h("div", { className: "skh-tagbar", role: "group", "aria-label": "按标签筛选技能" },
           h("span", { className: "skh-tagbar-label" }, "标签筛选"),
-          h("div", { className: "skh-tagfilters" }, tagButtons));
+          h("div", { className: "skh-tagfilters" }, tagButtons),
+          h("button", {
+            type: "button", className: "skh-pickbtn" + (picking ? " is-busy" : ""), disabled: g.loading || picking,
+            title: "让 Agent 结合项目文档、对话上下文和输入框草稿，挑出当前最合适的技能",
+            "aria-label": "帮我选技能", "data-skh-action": "ai-pick", onClick: requestSkillPicks,
+          },
+            h(Icon, { name: picking ? "clock" : "sparkles", size: 14 }),
+            h("span", null, picking ? "正在分析…" : g.recommendation?.status === "done" ? "重新帮我选" : "帮我选")));
+      }
+
+      let recommendationBar: any = null;
+      if (catalog && !g.showHidden && g.recommendation) {
+        const rec = g.recommendation;
+        if (rec.status === "waiting") {
+          recommendationBar = h("div", { className: "skh-recbar is-waiting", role: "status", "data-skh-recommendation": "waiting" },
+            h("span", { className: "skh-spinner" }),
+            h("div", { className: "skh-recbar-text" },
+              h("strong", null, `代码已预筛 ${rec.candidateCount} 个候选，Agent 正在决定最值得的 1–3 个…`),
+              h("span", null, `本地代码先从 ${catalog.skills.filter((skill) => !skill.hidden).length} 个可用技能与对话上下文中召回并压缩候选，只把精简列表发给当前会话；完整目录不会进入上下文。`)));
+        } else if (rec.status === "error") {
+          recommendationBar = h("div", { className: "skh-recbar is-error", role: "alert", "data-skh-recommendation": "error" },
+            h("span", { className: "skh-recbar-icon" }, h(Icon, { name: "alert", size: 15 })),
+            h("div", { className: "skh-recbar-text" },
+              h("strong", null, "这次没能完成挑选"),
+              h("span", null, rec.error || "请稍后重试。")),
+            h("div", { className: "skh-recbar-actions" },
+              h("button", { type: "button", className: "skh-recbtn is-primary", "data-skh-action": "pick-retry", onClick: requestSkillPicks }, h(Icon, { name: "refresh", size: 13 }), "重试"),
+              h("button", { type: "button", className: "skh-recbtn", "data-skh-action": "pick-clear", onClick: clearRecommendation }, "收起")));
+        } else if (rec.status === "done") {
+          recommendationBar = h("div", { className: "skh-recbar is-done", role: "status", "data-skh-recommendation": "done" },
+            h("span", { className: "skh-recbar-icon" }, h(Icon, { name: "sparkles", size: 15 })),
+            h("div", { className: "skh-recbar-text" },
+              h("strong", null, rec.picks.length ? `Agent 为你挑了 ${rec.picks.length} 个技能` : "现有技能里没有特别匹配的"),
+              h("span", null, rec.summary || (rec.picks.length ? "已按当前项目、上下文与输入框内容筛出最相关的技能。" : "Agent 看完全部来源的技能后认为没有足够匹配的项，可以查看全部技能手动挑选。"))),
+            h("div", { className: "skh-recbar-actions" },
+              h("button", { type: "button", className: "skh-recbtn", "data-skh-action": "pick-all", onClick: clearRecommendation }, "查看全部技能"),
+              h("button", { type: "button", className: "skh-recbtn is-primary", "data-skh-action": "pick-again", onClick: requestSkillPicks }, h(Icon, { name: "refresh", size: 13 }), "重新帮我选")));
+        }
       }
 
       let body: any;
@@ -946,12 +1323,13 @@ window.__ModuleLoader__.load({
               : null));
 
         let content: any;
+        const noRecommendationPick = recommendationActive && g.recommendation?.picks.length === 0;
         if (!matches.length) {
           content = h("div", { className: "skh-center skh-empty" },
-            h("span", { className: "skh-empty-art" }, h(Icon, { name: showingRemoved ? "undo" : "search", size: 28 })),
-            h("strong", null, showingRemoved ? "这里没有已卸载的技能" : filterNotes.length ? "没有同时符合这些条件的技能" : (activeId !== "all" ? "这个场景暂时还没有可见技能" : "没有找到匹配的技能")),
-            h("span", null, showingRemoved ? "换个关键词或分类看看；恢复后会回到对应的场景里。" : "可以换个关键词、标签或场景，或到“已卸载”里恢复技能。"),
-            hasFilter ? h("button", { type: "button", className: "skh-btn", onClick: resetFilters }, h(Icon, { name: "refresh", size: 15 }), "清空筛选") : null);
+            h("span", { className: "skh-empty-art" }, h(Icon, { name: showingRemoved ? "undo" : noRecommendationPick ? "sparkles" : "search", size: 28 })),
+            h("strong", null, showingRemoved ? "这里没有已卸载的技能" : noRecommendationPick ? "现有技能都不太匹配当前需求" : filterNotes.length ? "没有同时符合这些条件的技能" : (activeId !== "all" ? "这个场景暂时还没有可见技能" : "没有找到匹配的技能")),
+            h("span", null, showingRemoved ? "换个关键词或分类看看；恢复后会回到对应的场景里。" : noRecommendationPick ? (g.recommendation?.summary || "Agent 看完全部来源的技能后没有找到足够匹配的项，可以查看全部技能手动挑选。") : "可以换个关键词、标签或场景，或到“已卸载”里恢复技能。"),
+            hasFilter ? h("button", { type: "button", className: "skh-btn", onClick: resetFilters }, h(Icon, { name: "refresh", size: 15 }), noRecommendationPick ? "查看全部技能" : "清空筛选") : null);
         } else {
           content = groups.map((group) => {
             const groupTone = toneFor(catalog, group.category.id);
@@ -964,8 +1342,10 @@ window.__ModuleLoader__.load({
               h("div", { className: "skh-cards" }, group.items.map((skill, index) => {
                 const skillTone = toneFor(catalog, skill.categoryId);
                 const label = skill.title;
+                const pickIndex = recommendationActive && g.recommendation ? g.recommendation.picks.findIndex((pick) => pick.name === skill.name) : -1;
+                const recommendation = pickIndex >= 0 && g.recommendation ? { rank: pickIndex + 1, reason: g.recommendation.picks[pickIndex]!.reason } : null;
                 return h(SkillCard, {
-                  key: skill.name, skill, category: group.category, categories: catalog.categories, tone: skillTone, busy: busy || g.loading,
+                  key: skill.name, skill, category: group.category, categories: catalog.categories, tone: skillTone, busy: busy || g.loading, recommendation,
                   canMoveUp: index > 0, canMoveDown: index < group.items.length - 1,
                   onPick: () => chooseSkill(skill),
                   onEdit: () => openEditor(skill),
@@ -997,7 +1377,7 @@ window.__ModuleLoader__.load({
       const panel = h("div", {
         className: "skh-root skh-picker", role: "dialog", "aria-label": "技能中心", "data-dsh-skill-hub-picker": "",
         style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 0, bottom: 0, width: 900, height: 640, visibility: "hidden" },
-      }, header, tagbar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body), h(Toast, null));
+      }, header, tagbar, recommendationBar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body), h(Toast, null));
       return h(Portal, null, panel);
     }
 
@@ -1197,7 +1577,8 @@ window.__ModuleLoader__.load({
       const disabled = internal || skill.hidden;
       const kindTag = KIND_TAGS[skill.kind] || KIND_TAGS.installed;
       const example = String(skill.example || "").trim();
-      const cardLabel = `${skill.title}，${skill.command}，${skill.summary}` + (example ? `。提示词例子：${example}` : "");
+      const recommendation = props.recommendation || null;
+      const cardLabel = `${skill.title}，${skill.command}，${skill.summary}` + (example ? `。提示词例子：${example}` : "") + (recommendation ? `。Agent 推荐第 ${recommendation.rank} 位：${recommendation.reason}` : "");
       return h("div", {
         className: "skh-card" + (disabled ? " is-disabled" : "") + (skill.hidden ? " is-removed" : "") + (busy ? " is-busy" : ""),
         style: { "--skh-cat": tone.color, "--skh-cat-soft": tone.soft },
@@ -1216,6 +1597,10 @@ window.__ModuleLoader__.load({
               h("span", { className: "skh-tag", style: { "--skh-tag-color": kindTag.color, "--skh-tag-soft": kindTag.soft } }, kindTag.label),
               skill.usageCount > 0 ? h("span", { className: "skh-usage" }, h(Icon, { name: "clock", size: 11 }), `用过 ${skill.usageCount} 次`) : null),
             h("span", { className: "skh-card-summary", title: skill.summary }, skill.summary),
+            recommendation ? h("span", { className: "skh-card-rec" },
+              h(Icon, { name: "sparkles", size: 12 }),
+              h("strong", null, `推荐 #${recommendation.rank}`),
+              h("span", { className: "skh-card-rec-reason" }, recommendation.reason || "当前需求最相关的技能之一")) : null,
             example ? h("span", { className: "skh-card-example" },
               h("span", { className: "skh-example-label" }, "提示词例子"),
               h("span", { className: "skh-example-text" }, `“${example}”`)) : null),
@@ -1473,6 +1858,29 @@ window.__ModuleLoader__.load({
 .skh-p-scroll::-webkit-scrollbar,.skh-p-aside::-webkit-scrollbar{width:8px;height:8px}
 .skh-p-scroll::-webkit-scrollbar-thumb,.skh-p-aside::-webkit-scrollbar-thumb{background:var(--skh-border2);border-radius:99px;border:2px solid transparent;background-clip:padding-box}
 .skh-p-scroll::-webkit-scrollbar-thumb:hover,.skh-p-aside::-webkit-scrollbar-thumb:hover{background:var(--skh-muted);background-clip:padding-box;border:2px solid transparent}
+.skh-pickbtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 11px;border:0;border-radius:99px;background:linear-gradient(135deg,#4f6ef7 0%,#6d5cf1 55%,#8a5bea 100%);color:#fff;font-size:12px;font-weight:700;line-height:1;white-space:nowrap;flex:none;box-shadow:0 3px 10px rgba(79,110,247,.28),inset 0 1px 0 rgba(255,255,255,.22);transition:transform .15s,box-shadow .15s,opacity .15s}
+.skh-pickbtn:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 5px 14px rgba(79,110,247,.34),inset 0 1px 0 rgba(255,255,255,.24)}
+.skh-pickbtn:active:not(:disabled){transform:translateY(0)}
+.skh-pickbtn:disabled{opacity:.68;cursor:default;box-shadow:none}
+.skh-pickbtn.is-busy .skh-svg{animation:skh-spin 2.4s linear infinite}
+.skh-recbar{display:flex;align-items:center;gap:10px;min-width:0;padding:10px 16px;border-bottom:1px solid var(--skh-border);background:linear-gradient(90deg,rgba(79,110,247,.09),rgba(138,91,234,.065));flex:none}
+.skh-recbar.is-waiting{background:linear-gradient(90deg,rgba(79,110,247,.075),rgba(79,110,247,.025))}
+.skh-recbar.is-waiting .skh-spinner{width:16px;height:16px;flex:none;border-width:2px}
+.skh-recbar.is-error{background:rgba(217,70,70,.065)}
+.skh-recbar-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9px;flex:none;color:#4f5fea;background:rgba(79,99,234,.12)}
+.skh-recbar.is-error .skh-recbar-icon{color:#c24141;background:rgba(217,70,70,.11)}
+.skh-recbar-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.skh-recbar-text strong{font-size:12.5px;font-weight:720;color:var(--skh-text);line-height:1.4}
+.skh-recbar-text span{font-size:11.5px;line-height:1.5;color:var(--skh-text2);overflow-wrap:anywhere}
+.skh-recbar-actions{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.skh-recbtn{display:inline-flex;align-items:center;gap:4px;height:27px;padding:0 9px;border:1px solid var(--skh-border);border-radius:8px;background:var(--skh-bg);color:var(--skh-text2);font-size:11.5px;font-weight:650;white-space:nowrap}
+.skh-recbtn:hover{border-color:var(--skh-accent);color:var(--skh-accent)}
+.skh-recbtn.is-primary{border-color:transparent;background:var(--skh-accent);color:#fff}
+.skh-recbtn.is-primary:hover{filter:brightness(1.04);color:#fff}
+.skh-card-rec{display:flex;align-items:flex-start;gap:5px;margin-top:6px;padding:5px 8px;border-radius:8px;background:linear-gradient(90deg,rgba(79,110,247,.095),rgba(138,91,234,.055));color:#4351c9;font-size:11.5px;line-height:1.5}
+.skh-card-rec .skh-svg{flex:none;margin-top:2px;color:#5b5ce8}
+.skh-card-rec strong{flex:none;font-weight:720;white-space:nowrap}
+.skh-card-rec-reason{min-width:0;color:var(--skh-text2);overflow-wrap:anywhere}
 @keyframes skh-rise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes skh-spin{to{transform:rotate(360deg)}}
 @keyframes skh-toastin{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translate(-50%,0)}}
@@ -1487,6 +1895,9 @@ window.__ModuleLoader__.load({
   .skh-tagbar{gap:8px;padding:8px 12px}
   .skh-tagbar-label{font-size:0}
   .skh-tagbar-label::after{content:"标签";font-size:11.5px}
+  .skh-pickbtn{padding:0 9px}
+  .skh-recbar{align-items:flex-start;flex-wrap:wrap;padding:9px 12px}
+  .skh-recbar-actions{margin-left:38px}
   .skh-main-head{align-items:flex-start;gap:8px;padding:12px 14px 8px}
   .skh-main-titlewrap small{white-space:normal}
   .skh-main-actions{flex-direction:column;align-items:flex-end;gap:4px}

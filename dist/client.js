@@ -24,10 +24,13 @@ window.__ModuleLoader__.load({
       draft: "",
       composerActions: null,
       lastLoadedAt: 0,
-      editor: null
+      editor: null,
+      recommendation: null
     };
     const listeners = /* @__PURE__ */ new Set();
     let toastTimer;
+    let recommendationTimer;
+    let conversationSnapshot = null;
     let loadSeq = 0;
     let editorSeq = 0;
     let currentLoad = null;
@@ -667,7 +670,11 @@ window.__ModuleLoader__.load({
       const needle = String(state.query || "").trim().toLowerCase();
       const activeId = state.activeCat !== "all" && categories.some((c) => c.id === state.activeCat) ? state.activeCat : "all";
       const activeTag = !showingRemoved && state.activeTag !== "all" && isKindTag(state.activeTag) ? state.activeTag : "all";
-      const source = showingRemoved ? hiddenSkills : visible;
+      const recommendation = state.recommendation;
+      const recommendationActive = !showingRemoved && recommendation?.status === "done" && recommendation.active === true && Array.isArray(recommendation.picks);
+      const recommendedNames = recommendationActive ? new Set(recommendation.picks.map((pick) => pick.name)) : null;
+      const sourceVisible = recommendedNames ? visible.filter((skill) => recommendedNames.has(skill.name)) : visible;
+      const source = showingRemoved ? hiddenSkills : sourceVisible;
       const scoped = source.filter((skill) => {
         if (activeId !== "all" && skill.categoryId !== activeId) return false;
         if (!needle) return true;
@@ -676,11 +683,12 @@ window.__ModuleLoader__.load({
       const tags = KIND_TAG_ORDER.map((id) => ({
         ...KIND_TAGS[id],
         count: scoped.filter((skill) => skill.kind === id).length,
-        total: visible.filter((skill) => skill.kind === id).length
+        total: sourceVisible.filter((skill) => skill.kind === id).length
       })).filter((tag) => tag.total > 0);
       const matches = activeTag === "all" ? scoped : scoped.filter((skill) => skill.kind === activeTag);
       const activeTagInfo = activeTag === "all" ? null : KIND_TAGS[activeTag];
       const filterNotes = [];
+      if (recommendationActive) filterNotes.push("\u5E2E\u4F60\u9009 \xB7 Agent \u63A8\u8350");
       if (needle) filterNotes.push(`\u5173\u952E\u8BCD\u300C${String(state.query).trim()}\u300D`);
       if (activeTagInfo) filterNotes.push(`\u6807\u7B7E\u300C${activeTagInfo.label}\u300D`);
       const groups = categories.map((category) => ({
@@ -689,7 +697,516 @@ window.__ModuleLoader__.load({
       })).filter((group) => group.items.length > 0 && (activeId === "all" || group.category.id === activeId));
       const activeCategory = activeId === "all" ? null : categories.find((c) => c.id === activeId) ?? null;
       const activeTone = activeCategory ? toneFor(catalog, activeCategory.id) : { color: "#4F6EF7", soft: "rgba(79,110,247,.12)" };
-      return { categories, visible, hiddenSkills, hiddenCount: hiddenSkills.length, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible: visible.length };
+      return { categories, visible, hiddenSkills, hiddenCount: hiddenSkills.length, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible: sourceVisible.length, recommendationActive };
+    }
+    function invocationLabel(skill) {
+      if (skill.userInvocable === false) return "\u4EC5 Agent \u81EA\u52A8\u8C03\u7528";
+      if (skill.modelInvocable === false) return "\u4EC5\u7528\u6237\u624B\u52A8\u8C03\u7528";
+      return "\u53CC\u5411\u53EF\u7528";
+    }
+    function assistantRepliesFromChat(chat) {
+      const snapshot = chat && typeof chat === "object" ? chat : null;
+      if (!snapshot || !snapshot.nodes || typeof snapshot.nodes.values !== "function") return [];
+      let rawNodes;
+      try {
+        rawNodes = snapshot.nodes.values();
+      } catch (_) {
+        return [];
+      }
+      const replies = [];
+      for (const raw of Array.from(Array.isArray(rawNodes) ? rawNodes : [])) {
+        const node = raw;
+        if (!node || node.kind !== "assistant-step" || !node.data) continue;
+        const data = node.data;
+        const finalNode = data.finalNode && typeof data.finalNode === "object" ? data.finalNode : null;
+        const rawBlocks = Array.isArray(data.blocks) ? data.blocks : finalNode && Array.isArray(finalNode.blocks) ? finalNode.blocks : [];
+        const blocks = rawBlocks;
+        const text = blocks.filter((block) => block && block.kind === "text" && typeof block.text === "string").map((block) => String(block.text)).join("");
+        const hasToolCall = blocks.some((block) => block && block.kind === "tool-call");
+        const seq = Number(node.anchorSeq) || Number(finalNode && finalNode.seq) || 0;
+        const time = Number(data.time) || Number(finalNode && finalNode.time) || 0;
+        replies.push({ seq, time, status: typeof data.status === "string" ? data.status : "", text, hasToolCall });
+      }
+      replies.sort((a, b) => a.seq - b.seq || a.time - b.time);
+      return replies;
+    }
+    const RECOMMENDATION_CANDIDATE_LIMIT = 10;
+    const RECOMMENDATION_STOP_TERMS = /* @__PURE__ */ new Set([
+      "\u7684",
+      "\u4E86",
+      "\u548C",
+      "\u4E0E",
+      "\u53CA",
+      "\u6216",
+      "\u5728",
+      "\u662F",
+      "\u6709",
+      "\u4E3A",
+      "\u628A",
+      "\u88AB",
+      "\u5C31",
+      "\u4E5F",
+      "\u90FD",
+      "\u8FD8",
+      "\u8981",
+      "\u4F1A",
+      "\u80FD",
+      "\u53EF",
+      "\u8BA9",
+      "\u7ED9",
+      "\u5BF9",
+      "\u5230",
+      "\u4ECE",
+      "\u5411",
+      "\u7528",
+      "\u4EE5",
+      "\u53CA",
+      "\u7B49",
+      "\u5417",
+      "\u5462",
+      "\u5427",
+      "\u554A",
+      "\u5440",
+      "\u8FD9\u4E2A",
+      "\u90A3\u4E2A",
+      "\u8FD9\u4E9B",
+      "\u90A3\u4E9B",
+      "\u4E00\u4E2A",
+      "\u4E00\u4E9B",
+      "\u4E00\u4E0B",
+      "\u4E00\u70B9",
+      "\u53EF\u4EE5",
+      "\u80FD\u591F",
+      "\u5E94\u8BE5",
+      "\u5FC5\u987B",
+      "\u9700\u8981",
+      "\u8FDB\u884C",
+      "\u4F7F\u7528",
+      "\u4EE5\u53CA",
+      "\u7136\u540E",
+      "\u5982\u679C",
+      "\u4F46\u662F",
+      "\u800C\u4E14",
+      "\u6216\u8005",
+      "\u5E76\u4E14",
+      "\u56E0\u4E3A",
+      "\u6240\u4EE5",
+      "\u5173\u4E8E",
+      "\u5BF9\u4E8E",
+      "\u6211\u4EEC",
+      "\u4F60\u4EEC",
+      "\u4ED6\u4EEC",
+      "\u5F53\u524D",
+      "\u7528\u6237",
+      "\u95EE\u9898",
+      "\u65B9\u5F0F",
+      "\u65F6\u5019",
+      "\u5DF2\u7ECF",
+      "\u4E0D\u662F",
+      "\u6CA1\u6709",
+      "\u901A\u8FC7",
+      "\u5C3D\u91CF",
+      "\u66F4\u591A",
+      "\u4EC0\u4E48",
+      "\u5982\u4F55",
+      "\u600E\u4E48",
+      "\u54EA\u4E9B",
+      "\u662F\u5426",
+      "\u53EA\u662F",
+      "\u8FD8\u662F",
+      "\u5C31\u662F",
+      "\u76F4\u63A5",
+      "\u771F\u6B63",
+      "\u5177\u4F53",
+      "\u4E3B\u8981",
+      "\u76F8\u5173",
+      "\u8FD9\u4E2A",
+      "\u90A3\u4E2A",
+      "\u80FD\u4E0D",
+      "\u4E0D\u80FD",
+      "the",
+      "and",
+      "for",
+      "with",
+      "this",
+      "that",
+      "from",
+      "into",
+      "your",
+      "you",
+      "are",
+      "was",
+      "were",
+      "will",
+      "can",
+      "could",
+      "should",
+      "would",
+      "use",
+      "when",
+      "what",
+      "how",
+      "not",
+      "but",
+      "its",
+      "it's",
+      "has",
+      "have",
+      "had",
+      "than",
+      "then",
+      "also",
+      "only",
+      "more",
+      "most",
+      "all",
+      "any",
+      "our",
+      "their",
+      "they",
+      "them",
+      "there",
+      "here"
+    ]);
+    const RECOMMENDATION_ALIASES = {
+      "\u4E0A\u4E0B\u6587": ["\u4E0A\u4E0B\u6587", "context"],
+      "\u63D0\u793A\u8BCD": ["\u63D0\u793A\u8BCD", "prompt"],
+      "\u4EE3\u7801": ["\u4EE3\u7801", "code"],
+      "\u6D4B\u8BD5": ["\u6D4B\u8BD5", "test"],
+      "\u5BA1\u67E5": ["\u5BA1\u67E5", "review"],
+      "\u8BC4\u5BA1": ["\u5BA1\u67E5", "review"],
+      "\u8C03\u8BD5": ["\u8C03\u8BD5", "debug", "\u6839\u56E0"],
+      "\u62A5\u9519": ["\u9519\u8BEF", "debug", "bug"],
+      "\u6587\u6863": ["\u6587\u6863", "docs", "readme"],
+      "\u5199\u4F5C": ["\u5199\u4F5C", "\u6587\u6863", "writing"],
+      "\u7FFB\u8BD1": ["\u7FFB\u8BD1", "translat"],
+      "\u56FE\u8868": ["\u56FE\u8868", "diagram"],
+      "\u754C\u9762": ["\u754C\u9762", "ui", "genui"],
+      "\u9875\u9762": ["\u9875\u9762", "page", "\u754C\u9762"],
+      "\u6280\u80FD": ["\u6280\u80FD", "skill"],
+      "\u63D2\u4EF6": ["\u63D2\u4EF6", "plugin"],
+      "\u5B89\u88C5": ["\u5B89\u88C5", "install"],
+      "\u8BAD\u7EC3": ["\u8BAD\u7EC3", "train", "finetune"],
+      "\u6A21\u578B": ["\u6A21\u578B", "model"],
+      "\u90E8\u7F72": ["\u90E8\u7F72", "deploy"],
+      "\u6C99\u7BB1": ["\u6C99\u7BB1", "sandbox"],
+      "\u641C\u7D22": ["\u641C\u7D22", "search"],
+      "\u8BB0\u5FC6": ["\u8BB0\u5FC6", "memory"],
+      "\u77E5\u8BC6\u5E93": ["\u77E5\u8BC6\u5E93", "knowledge"],
+      "\u89C6\u9891": ["\u89C6\u9891", "video"],
+      "\u8FDB\u5EA6": ["\u8FDB\u5EA6", "ketchup"],
+      "\u590D\u76D8": ["\u590D\u76D8", "retro"],
+      "\u4EA4\u63A5": ["\u4EA4\u63A5", "handoff"],
+      "\u8BA1\u5212": ["\u8BA1\u5212", "plan", "spec", "ticket"],
+      "\u67B6\u6784": ["\u67B6\u6784", "architecture", "design"],
+      "\u91CD\u6784": ["\u91CD\u6784", "refactor", "design"],
+      "\u6027\u80FD": ["\u6027\u80FD", "benchmark", "performance"],
+      "\u5B89\u5168": ["\u5B89\u5168", "acl", "security"],
+      "\u63D0\u4EA4": ["\u63D0\u4EA4", "pr", "commit"],
+      "\u53D1\u5E03": ["\u53D1\u5E03", "pr", "badge", "release"]
+    };
+    function conversationContextText(chat) {
+      const snapshot = chat && typeof chat === "object" ? chat : null;
+      if (!snapshot || !snapshot.nodes || typeof snapshot.nodes.values !== "function") return "";
+      let rawNodes;
+      try {
+        rawNodes = snapshot.nodes.values();
+      } catch (_) {
+        return "";
+      }
+      const blockText = (value) => {
+        if (typeof value === "string") return value;
+        if (!Array.isArray(value)) return "";
+        return value.map((raw) => {
+          if (typeof raw === "string") return raw;
+          const block = raw && typeof raw === "object" ? raw : null;
+          return block && (block.type === "text" || block.kind === "text") && typeof block.text === "string" ? block.text : "";
+        }).join(" ");
+      };
+      const messages = [];
+      for (const raw of Array.from(Array.isArray(rawNodes) ? rawNodes : [])) {
+        const node = raw;
+        if (!node || !node.data) continue;
+        let text = "";
+        if (node.kind === "user" || node.kind === "steering" || node.kind === "input-message") {
+          text = blockText(node.data.content ?? node.data.text);
+        } else if (node.kind === "assistant-step") {
+          text = blockText(node.data.blocks);
+        } else continue;
+        text = text.trim();
+        if (!text || text.includes("<skill-hub-picks>") || text.startsWith("\u4F60\u662F\u6280\u80FD\u4E2D\u5FC3\u7684\u9009\u6280\u80FD\u52A9\u624B")) continue;
+        messages.push({ seq: Number(node.anchorSeq) || 0, text: text.slice(0, 1600) });
+      }
+      return messages.sort((a, b) => a.seq - b.seq).slice(-6).map((message) => message.text).join("\n");
+    }
+    function collectRecommendationTerms(text, weight, output) {
+      const lower = String(text || "").toLowerCase();
+      const add = (term, score) => {
+        if (term.length < 2 || RECOMMENDATION_STOP_TERMS.has(term)) return;
+        output.set(term, Math.max(output.get(term) || 0, score));
+      };
+      for (const match of lower.matchAll(/[a-z0-9][a-z0-9+#._-]{1,}/g)) add(match[0].replace(/[._-]+$/, ""), weight);
+      for (const match of lower.matchAll(/[\u3400-\u9fff]{2,}/g)) {
+        const segment = match[0];
+        for (let index = 0; index < segment.length - 1; index += 1) add(segment.slice(index, index + 2), weight);
+        for (const size of [3, 4, 6]) {
+          for (let index = 0; index + size <= segment.length; index += 1) add(segment.slice(index, index + size), weight * 0.8);
+        }
+      }
+      for (const [intent, aliases] of Object.entries(RECOMMENDATION_ALIASES)) {
+        if (!lower.includes(intent)) continue;
+        for (const alias of aliases) add(alias, weight * 1.35);
+      }
+    }
+    function rankRecommendationCandidates(draft, catalog, chat, limit = RECOMMENDATION_CANDIDATE_LIMIT) {
+      const visible = catalog.skills.filter((skill) => !skill.hidden);
+      if (!visible.length) return [];
+      const context = conversationContextText(chat);
+      const terms = /* @__PURE__ */ new Map();
+      collectRecommendationTerms(draft, 2.2, terms);
+      if (context) collectRecommendationTerms(context, 1, terms);
+      if (!terms.size) return [];
+      const categoryNames = new Map(catalog.categories.map((category) => [category.id, category.name.toLowerCase()]));
+      const query = `${draft || ""}
+${context}`.toLowerCase();
+      const scored = visible.map((skill, index) => {
+        const title = skill.title.toLowerCase();
+        const summary = String(skill.summary || "").toLowerCase();
+        const example = String(skill.example || "").toLowerCase();
+        const category = categoryNames.get(skill.categoryId) || "";
+        let score = 0;
+        for (const [term, weight] of terms) {
+          let hit = 0;
+          if (title.includes(term)) hit = Math.max(hit, 4);
+          if (skill.name.toLowerCase().includes(term)) hit = Math.max(hit, 3);
+          if (summary.includes(term)) hit = Math.max(hit, 1.8);
+          if (example.includes(term)) hit = Math.max(hit, 1.1);
+          if (category.includes(term)) hit = Math.max(hit, 0.5);
+          score += weight * hit;
+        }
+        if (skill.name.length >= 2 && query.includes(skill.name.toLowerCase())) score += 25;
+        if (skill.title.length >= 2 && query.includes(title)) score += 12;
+        return { skill, score, index };
+      }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score || (b.skill.usageCount || 0) - (a.skill.usageCount || 0) || a.index - b.index);
+      if (!scored.length) return [];
+      const target = Math.min(Math.max(1, limit), scored.length);
+      const chosen = [];
+      const names = /* @__PURE__ */ new Set();
+      const take = (item) => {
+        if (chosen.length < target && !names.has(item.skill.name)) {
+          chosen.push(item);
+          names.add(item.skill.name);
+        }
+      };
+      for (const item of scored.slice(0, Math.max(0, target - 2))) take(item);
+      const kinds = new Set(chosen.map((item) => item.skill.kind));
+      for (const item of scored) {
+        if (!kinds.has(item.skill.kind)) {
+          take(item);
+          kinds.add(item.skill.kind);
+        }
+      }
+      for (const item of scored) take(item);
+      return chosen.map((item) => item.skill.name);
+    }
+    function buildRecommendationPrompt(draft, catalog, avoidNames = [], candidateNames) {
+      const categories = new Map(catalog.categories.map((category) => [category.id, category.name]));
+      const allowed = candidateNames ? new Set(candidateNames) : null;
+      const candidates = catalog.skills.filter((skill) => !skill.hidden && (!allowed || allowed.has(skill.name)));
+      const allowedNames = new Set(candidates.map((skill) => skill.name));
+      const directory = candidates.map((skill) => {
+        const summary = String(skill.summary || "").replace(/\s+/g, " ").trim().slice(0, 100);
+        const sourceLabel = (KIND_TAGS[skill.kind] || KIND_TAGS.installed).label;
+        return `- ${skill.name} | ${skill.title} | ${sourceLabel} | ${invocationLabel(skill)} | ${summary}`;
+      }).join("\n");
+      const draftText = String(draft || "").trim();
+      const lines = [
+        "\u4F60\u662F\u6280\u80FD\u4E2D\u5FC3\u9009\u6280\u80FD\u52A9\u624B\u3002\u53EA\u505A\u63A8\u8350\uFF1A\u4E0D\u6267\u884C\u4EFB\u52A1\uFF0C\u4E0D\u8C03\u7528\u6280\u80FD\u3002\u8BF7\u7ED3\u5408\u5F53\u524D\u9879\u76EE\u6587\u6863\uFF08\u53EF\u8BFB\uFF0C\u52FF\u6539\uFF09\u3001\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u548C\u8F93\u5165\u6846\u8349\u7A3F\uFF0C\u4ECE\u4E0B\u9762\u4EE3\u7801\u9884\u7B5B\u7684\u5019\u9009\u4E2D\u9009 1\u20133 \u4E2A\u6700\u76F4\u63A5\u3001\u6700\u9AD8\u6548\u3001\u80FD\u63A8\u8FDB\u5F53\u524D\u4EFB\u52A1\u7684\u6280\u80FD\u3002\u5177\u4F53\u5DE5\u5177\u4F18\u5148\uFF1B\u5BA1\u67E5/\u6D4B\u8BD5\u6D41\u7A0B/\u89C4\u5212/\u590D\u76D8/\u6559\u5B66/\u8DEF\u7531\u7B49\u5143\u6280\u80FD\u53EA\u5728\u660E\u786E\u9700\u8981\u65F6\u9009\uFF0C\u4E0D\u5806\u6D41\u7A0B\u3002\u6240\u6709\u6765\u6E90\u4E00\u89C6\u540C\u4EC1\uFF0C\u4E0D\u5408\u9002\u5C31\u5C11\u9009\u6216\u8BA9 picks \u4E3A\u7A7A\u3002"
+      ];
+      const avoid = Array.from(new Set(avoidNames.map((name) => String(name || "").trim()).filter((name) => allowedNames.has(name))));
+      if (avoid.length) lines.push(`\u4E0A\u4E00\u8F6E\u63A8\u8350\uFF08${avoid.join("\u3001")}\uFF09\u7528\u6237\u5ACC\u4E0D\u591F\u9AD8\u6548\uFF0C\u52FF\u539F\u6837\u91CD\u590D\uFF0C\u6539\u63A8\u66F4\u77ED\u94FE\u8DEF\u3002`);
+      lines.push(
+        `\u8F93\u5165\u6846\u8349\u7A3F\uFF1A${draftText || "\uFF08\u7A7A\uFF0C\u4F9D\u636E\u5BF9\u8BDD\u4E0E\u9879\u76EE\u4E0A\u4E0B\u6587\u63A8\u65AD\uFF09"}`,
+        "\u5019\u9009\uFF08name | \u6807\u9898 | \u6765\u6E90 | \u8C03\u7528\u65B9\u5F0F | \u8BF4\u660E\uFF09\uFF1A",
+        directory || "\uFF08\u65E0\u5019\u9009\uFF09",
+        '\u53EA\u8F93\u51FA\u4E0B\u9762\u683C\u5F0F\uFF0C\u4E0D\u8981\u89E3\u91CA\uFF1A<skill-hub-picks>{"summary":"\u226430\u5B57","picks":[{"name":"\u5019\u9009name","reason":"\u226425\u5B57"}]}</skill-hub-picks>'
+      );
+      return lines.join("\n");
+    }
+    function parseRecommendationReply(text, catalog) {
+      const source = String(text || "");
+      const tagged = Array.from(source.matchAll(/<skill-hub-picks>\s*([\s\S]*?)\s*<\/skill-hub-picks>/gi));
+      const fenced = Array.from(source.matchAll(/```(?:skill-hub-picks|skillhub-picks)\s*\r?\n([\s\S]*?)```/gi));
+      const block = tagged.length ? tagged[tagged.length - 1][1] : fenced.length ? fenced[fenced.length - 1][1] : void 0;
+      if (block === void 0) return null;
+      let raw = String(block).trim().replace(/^```(?:json|jsonc)?\s*/i, "").replace(/```\s*$/, "").trim();
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (_) {
+        return { summary: "", picks: [], valid: false };
+      }
+      const root = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+      const rawPicks = Array.isArray(parsed) ? parsed : root && Array.isArray(root.picks) ? root.picks : root && Array.isArray(root.recommendations) ? root.recommendations : null;
+      if (!rawPicks) return { summary: "", picks: [], valid: false };
+      const available = (catalog ? catalog.skills : []).filter((skill) => !skill.hidden);
+      const byName = new Map(available.map((skill) => [skill.name, skill]));
+      const byTitle = new Map(available.map((skill) => [skill.title, skill]));
+      const seen = /* @__PURE__ */ new Set();
+      const picks = [];
+      for (const rawPick of rawPicks) {
+        if (picks.length >= 3) break;
+        const entry = typeof rawPick === "string" ? { name: rawPick, reason: "" } : rawPick && typeof rawPick === "object" ? rawPick : null;
+        if (!entry) continue;
+        const requested = typeof entry.name === "string" ? entry.name.trim() : "";
+        if (!requested) continue;
+        const skill = byName.get(requested.replace(/^\/+/, "")) || byTitle.get(requested);
+        if (!skill || seen.has(skill.name)) continue;
+        seen.add(skill.name);
+        const reason = typeof entry.reason === "string" ? entry.reason.replace(/\s+/g, " ").trim().slice(0, 240) : "";
+        picks.push({ name: skill.name, reason });
+      }
+      const summary = root && typeof root.summary === "string" ? root.summary.replace(/\s+/g, " ").trim().slice(0, 400) : "";
+      const explicitlyEmpty = rawPicks.length === 0 && summary.length > 0;
+      return { summary, picks, valid: picks.length > 0 || explicitlyEmpty };
+    }
+    function syncRecommendationFromConversation(chat) {
+      const rec = G.recommendation;
+      if (!rec || rec.status !== "waiting") return;
+      const replies = assistantRepliesFromChat(chat);
+      const fresh = replies.filter((reply) => reply.seq > rec.baselineSeq && (reply.time === 0 || reply.time >= rec.startedAt - 2e3));
+      const candidateCatalog = G.catalog && rec.candidateNames.length ? { ...G.catalog, skills: G.catalog.skills.filter((skill) => rec.candidateNames.includes(skill.name)) } : G.catalog;
+      let parsedResult = null;
+      for (const reply of fresh) {
+        if (reply.status !== "settled") continue;
+        const parsed = parseRecommendationReply(reply.text, candidateCatalog);
+        if (parsed) parsedResult = parsed;
+      }
+      if (parsedResult) {
+        if (recommendationTimer) {
+          clearTimeout(recommendationTimer);
+          recommendationTimer = void 0;
+        }
+        if (parsedResult.valid) {
+          rec.status = "done";
+          rec.picks = parsedResult.picks;
+          rec.summary = parsedResult.summary;
+          rec.error = null;
+          rec.active = true;
+          G.activeCat = "all";
+          G.activeTag = "all";
+          G.query = "";
+          G.showHidden = false;
+        } else {
+          rec.status = "error";
+          rec.error = "Agent \u5DF2\u56DE\u590D\uFF0C\u4F46\u63A8\u8350\u5757\u91CC\u7684\u6280\u80FD\u540D\u90FD\u4E0D\u5728\u5F53\u524D\u76EE\u5F55\u4E2D\uFF0C\u65E0\u6CD5\u5E94\u7528\u3002\u8BF7\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u3002";
+          rec.active = false;
+        }
+        return;
+      }
+      const settled = fresh.filter((reply) => reply.status === "settled" && !reply.hasToolCall && reply.text.trim().length > 0);
+      const latest = settled[settled.length - 1];
+      if (latest && !/<skill-hub-picks>|```(?:skill-hub-picks|skillhub-picks)/i.test(latest.text)) {
+        if (recommendationTimer) {
+          clearTimeout(recommendationTimer);
+          recommendationTimer = void 0;
+        }
+        rec.status = "error";
+        rec.error = "Agent \u5DF2\u56DE\u590D\uFF0C\u4F46\u6CA1\u6709\u8FD4\u56DE\u7EA6\u5B9A\u7684\u63A8\u8350\u683C\u5F0F\u3002\u8BF7\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u91CD\u8BD5\u3002";
+        rec.active = false;
+      }
+    }
+    function clearRecommendation() {
+      if (recommendationTimer) {
+        clearTimeout(recommendationTimer);
+        recommendationTimer = void 0;
+      }
+      G.recommendation = null;
+      emit();
+    }
+    function requestSkillPicks() {
+      if (G.recommendation?.status === "waiting") return;
+      const catalog = G.catalog;
+      if (!catalog) {
+        notify("\u6280\u80FD\u76EE\u5F55\u8FD8\u5728\u52A0\u8F7D\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", "error");
+        return;
+      }
+      const draft = String(G.draft || "").trim() || (G.recommendation?.draftUsed || "");
+      const previousPicks = G.recommendation?.status === "done" ? G.recommendation.picks.map((pick) => pick.name) : [];
+      const candidateNames = rankRecommendationCandidates(draft, catalog, conversationSnapshot, RECOMMENDATION_CANDIDATE_LIMIT);
+      const requestId = (G.recommendation?.requestId || 0) + 1;
+      const baselineSeq = assistantRepliesFromChat(conversationSnapshot).reduce((max, reply) => Math.max(max, reply.seq), 0);
+      if (!candidateNames.length) {
+        if (recommendationTimer) {
+          clearTimeout(recommendationTimer);
+          recommendationTimer = void 0;
+        }
+        const hasSignal = Boolean(draft || conversationContextText(conversationSnapshot).trim());
+        G.recommendation = {
+          status: "done",
+          picks: [],
+          summary: hasSignal ? "\u4EE3\u7801\u9884\u7B5B\u6CA1\u6709\u627E\u5230\u4E0E\u5F53\u524D\u4E0A\u4E0B\u6587\u660E\u663E\u5339\u914D\u7684\u6280\u80FD\uFF0C\u8FD9\u6B21\u6CA1\u6709\u8C03\u7528 Agent\uFF0C\u8282\u7701\u4E86\u4E0A\u4E0B\u6587\u3002\u53EF\u4EE5\u8865\u5145\u66F4\u5177\u4F53\u7684\u9700\u6C42\u6216\u67E5\u770B\u5168\u90E8\u6280\u80FD\u3002" : "\u8F93\u5165\u6846\u4E3A\u7A7A\uFF0C\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u4E5F\u4E0D\u8DB3\u4EE5\u5224\u65AD\u9700\u6C42\uFF0C\u8FD9\u6B21\u6CA1\u6709\u8C03\u7528 Agent\u3002\u5148\u5199\u4E0B\u4F60\u60F3\u505A\u7684\u4E8B\u518D\u70B9\u300C\u5E2E\u6211\u9009\u300D\u3002",
+          error: null,
+          baselineSeq,
+          startedAt: Date.now(),
+          requestId,
+          active: true,
+          draftUsed: draft,
+          candidateNames: [],
+          candidateCount: 0
+        };
+        G.activeCat = "all";
+        G.activeTag = "all";
+        G.query = "";
+        G.showHidden = false;
+        emit();
+        return;
+      }
+      const actions = G.composerActions;
+      if (!actions || typeof actions.setDraft !== "function") {
+        notify("\u5F53\u524D\u8F93\u5165\u6846\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u628A\u8BF7\u6C42\u53D1\u7ED9 Agent\u3002", "error");
+        return;
+      }
+      const prompt = buildRecommendationPrompt(draft, catalog, previousPicks, candidateNames);
+      const state = { status: "waiting", picks: [], summary: "", error: null, baselineSeq, startedAt: Date.now(), requestId, active: false, draftUsed: draft, candidateNames, candidateCount: candidateNames.length };
+      G.recommendation = state;
+      if (recommendationTimer) {
+        clearTimeout(recommendationTimer);
+        recommendationTimer = void 0;
+      }
+      try {
+        actions.setDraft(prompt);
+        actions.persistDraft?.();
+      } catch (error) {
+        state.status = "error";
+        state.error = "\u65E0\u6CD5\u628A\u8BF7\u6C42\u5199\u8FDB\u8F93\u5165\u6846\uFF1A" + (error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF");
+        emit();
+        return;
+      }
+      if (typeof actions.submit !== "function") {
+        G.recommendation = null;
+        notify("\u9009\u6280\u80FD\u8BF7\u6C42\u5DF2\u653E\u8FDB\u8F93\u5165\u6846\uFF0C\u8BF7\u6309 Enter \u53D1\u9001\u7ED9 Agent\u3002", "info");
+        emit();
+        return;
+      }
+      try {
+        actions.submit();
+      } catch (error) {
+        state.status = "error";
+        state.error = "\u65E0\u6CD5\u628A\u8BF7\u6C42\u53D1\u7ED9\u5F53\u524D\u4F1A\u8BDD\uFF1A" + (error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF");
+        emit();
+        return;
+      }
+      recommendationTimer = setTimeout(() => {
+        const current = G.recommendation;
+        if (current && current.requestId === requestId && current.status === "waiting") {
+          current.status = "error";
+          current.error = "\u7B49\u5F85 Agent \u56DE\u590D\u8D85\u65F6\u3002\u8BF7\u786E\u8BA4\u5F53\u524D\u4F1A\u8BDD\u6CA1\u6709\u88AB\u963B\u585E\uFF0C\u518D\u70B9\u4E00\u6B21\u300C\u5E2E\u6211\u9009\u300D\u3002";
+          current.active = false;
+          emit();
+        }
+      }, 12e4);
+      emit();
     }
     function centerPanel(viewWidth, viewHeight) {
       const width = Math.max(0, Math.min(900, viewWidth - 16));
@@ -743,6 +1260,20 @@ window.__ModuleLoader__.load({
       } catch (_) {
         sessionState = null;
       }
+      let chatSnapshot = null;
+      try {
+        if (typeof props.useConversation === "function") chatSnapshot = props.useConversation((state) => {
+          try {
+            return state && state.views && typeof state.views.get === "function" ? state.views.get("chat") : null;
+          } catch (_) {
+            return null;
+          }
+        });
+      } catch (_) {
+        chatSnapshot = null;
+      }
+      conversationSnapshot = chatSnapshot || null;
+      syncRecommendationFromConversation(chatSnapshot);
       if (props.inputActions) G.composerActions = props.inputActions;
       const meta = sessionState && sessionState.meta && typeof sessionState.meta === "object" ? sessionState.meta : {};
       const sessionHeader = sessionState && sessionState.header && typeof sessionState.header === "object" ? sessionState.header : {};
@@ -817,14 +1348,15 @@ window.__ModuleLoader__.load({
         return h(Portal, null, editorPanel);
       }
       const catalog = g.catalog;
-      const { categories, visible, hiddenSkills, hiddenCount, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible } = browseModel(catalog, g);
+      const { categories, visible, hiddenSkills, hiddenCount, showingRemoved, needle, activeId, activeTag, scoped, tags, matches, activeTagInfo, filterNotes, groups, activeCategory, activeTone, totalVisible, recommendationActive } = browseModel(catalog, g);
       const pageSize = showingRemoved ? hiddenCount : totalVisible;
-      const hasFilter = Boolean(needle) || activeId !== "all" || activeTag !== "all";
+      const hasFilter = Boolean(needle) || activeId !== "all" || activeTag !== "all" || recommendationActive;
       const resetFilters = () => {
         G.query = "";
         G.activeCat = "all";
         G.activeTag = "all";
-        emit();
+        if (G.recommendation?.active) clearRecommendation();
+        else emit();
       };
       const toggleRemoved = () => {
         G.showHidden = !G.showHidden;
@@ -911,12 +1443,80 @@ window.__ModuleLoader__.load({
         if (activeTag !== "all" || needle || activeId !== "all") {
           tagButtons.push(h("button", { type: "button", className: "skh-filterclear", onClick: resetFilters }, "\u6E05\u7A7A\u7B5B\u9009"));
         }
+        const picking = g.recommendation?.status === "waiting";
         tagbar = h(
           "div",
           { className: "skh-tagbar", role: "group", "aria-label": "\u6309\u6807\u7B7E\u7B5B\u9009\u6280\u80FD" },
           h("span", { className: "skh-tagbar-label" }, "\u6807\u7B7E\u7B5B\u9009"),
-          h("div", { className: "skh-tagfilters" }, tagButtons)
+          h("div", { className: "skh-tagfilters" }, tagButtons),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "skh-pickbtn" + (picking ? " is-busy" : ""),
+              disabled: g.loading || picking,
+              title: "\u8BA9 Agent \u7ED3\u5408\u9879\u76EE\u6587\u6863\u3001\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u548C\u8F93\u5165\u6846\u8349\u7A3F\uFF0C\u6311\u51FA\u5F53\u524D\u6700\u5408\u9002\u7684\u6280\u80FD",
+              "aria-label": "\u5E2E\u6211\u9009\u6280\u80FD",
+              "data-skh-action": "ai-pick",
+              onClick: requestSkillPicks
+            },
+            h(Icon, { name: picking ? "clock" : "sparkles", size: 14 }),
+            h("span", null, picking ? "\u6B63\u5728\u5206\u6790\u2026" : g.recommendation?.status === "done" ? "\u91CD\u65B0\u5E2E\u6211\u9009" : "\u5E2E\u6211\u9009")
+          )
         );
+      }
+      let recommendationBar = null;
+      if (catalog && !g.showHidden && g.recommendation) {
+        const rec = g.recommendation;
+        if (rec.status === "waiting") {
+          recommendationBar = h(
+            "div",
+            { className: "skh-recbar is-waiting", role: "status", "data-skh-recommendation": "waiting" },
+            h("span", { className: "skh-spinner" }),
+            h(
+              "div",
+              { className: "skh-recbar-text" },
+              h("strong", null, `\u4EE3\u7801\u5DF2\u9884\u7B5B ${rec.candidateCount} \u4E2A\u5019\u9009\uFF0CAgent \u6B63\u5728\u51B3\u5B9A\u6700\u503C\u5F97\u7684 1\u20133 \u4E2A\u2026`),
+              h("span", null, `\u672C\u5730\u4EE3\u7801\u5148\u4ECE ${catalog.skills.filter((skill) => !skill.hidden).length} \u4E2A\u53EF\u7528\u6280\u80FD\u4E0E\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u4E2D\u53EC\u56DE\u5E76\u538B\u7F29\u5019\u9009\uFF0C\u53EA\u628A\u7CBE\u7B80\u5217\u8868\u53D1\u7ED9\u5F53\u524D\u4F1A\u8BDD\uFF1B\u5B8C\u6574\u76EE\u5F55\u4E0D\u4F1A\u8FDB\u5165\u4E0A\u4E0B\u6587\u3002`)
+            )
+          );
+        } else if (rec.status === "error") {
+          recommendationBar = h(
+            "div",
+            { className: "skh-recbar is-error", role: "alert", "data-skh-recommendation": "error" },
+            h("span", { className: "skh-recbar-icon" }, h(Icon, { name: "alert", size: 15 })),
+            h(
+              "div",
+              { className: "skh-recbar-text" },
+              h("strong", null, "\u8FD9\u6B21\u6CA1\u80FD\u5B8C\u6210\u6311\u9009"),
+              h("span", null, rec.error || "\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002")
+            ),
+            h(
+              "div",
+              { className: "skh-recbar-actions" },
+              h("button", { type: "button", className: "skh-recbtn is-primary", "data-skh-action": "pick-retry", onClick: requestSkillPicks }, h(Icon, { name: "refresh", size: 13 }), "\u91CD\u8BD5"),
+              h("button", { type: "button", className: "skh-recbtn", "data-skh-action": "pick-clear", onClick: clearRecommendation }, "\u6536\u8D77")
+            )
+          );
+        } else if (rec.status === "done") {
+          recommendationBar = h(
+            "div",
+            { className: "skh-recbar is-done", role: "status", "data-skh-recommendation": "done" },
+            h("span", { className: "skh-recbar-icon" }, h(Icon, { name: "sparkles", size: 15 })),
+            h(
+              "div",
+              { className: "skh-recbar-text" },
+              h("strong", null, rec.picks.length ? `Agent \u4E3A\u4F60\u6311\u4E86 ${rec.picks.length} \u4E2A\u6280\u80FD` : "\u73B0\u6709\u6280\u80FD\u91CC\u6CA1\u6709\u7279\u522B\u5339\u914D\u7684"),
+              h("span", null, rec.summary || (rec.picks.length ? "\u5DF2\u6309\u5F53\u524D\u9879\u76EE\u3001\u4E0A\u4E0B\u6587\u4E0E\u8F93\u5165\u6846\u5185\u5BB9\u7B5B\u51FA\u6700\u76F8\u5173\u7684\u6280\u80FD\u3002" : "Agent \u770B\u5B8C\u5168\u90E8\u6765\u6E90\u7684\u6280\u80FD\u540E\u8BA4\u4E3A\u6CA1\u6709\u8DB3\u591F\u5339\u914D\u7684\u9879\uFF0C\u53EF\u4EE5\u67E5\u770B\u5168\u90E8\u6280\u80FD\u624B\u52A8\u6311\u9009\u3002"))
+            ),
+            h(
+              "div",
+              { className: "skh-recbar-actions" },
+              h("button", { type: "button", className: "skh-recbtn", "data-skh-action": "pick-all", onClick: clearRecommendation }, "\u67E5\u770B\u5168\u90E8\u6280\u80FD"),
+              h("button", { type: "button", className: "skh-recbtn is-primary", "data-skh-action": "pick-again", onClick: requestSkillPicks }, h(Icon, { name: "refresh", size: 13 }), "\u91CD\u65B0\u5E2E\u6211\u9009")
+            )
+          );
+        }
       }
       let body;
       if (!catalog && g.loading) {
@@ -1018,14 +1618,15 @@ window.__ModuleLoader__.load({
           )
         );
         let content;
+        const noRecommendationPick = recommendationActive && g.recommendation?.picks.length === 0;
         if (!matches.length) {
           content = h(
             "div",
             { className: "skh-center skh-empty" },
-            h("span", { className: "skh-empty-art" }, h(Icon, { name: showingRemoved ? "undo" : "search", size: 28 })),
-            h("strong", null, showingRemoved ? "\u8FD9\u91CC\u6CA1\u6709\u5DF2\u5378\u8F7D\u7684\u6280\u80FD" : filterNotes.length ? "\u6CA1\u6709\u540C\u65F6\u7B26\u5408\u8FD9\u4E9B\u6761\u4EF6\u7684\u6280\u80FD" : activeId !== "all" ? "\u8FD9\u4E2A\u573A\u666F\u6682\u65F6\u8FD8\u6CA1\u6709\u53EF\u89C1\u6280\u80FD" : "\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u6280\u80FD"),
-            h("span", null, showingRemoved ? "\u6362\u4E2A\u5173\u952E\u8BCD\u6216\u5206\u7C7B\u770B\u770B\uFF1B\u6062\u590D\u540E\u4F1A\u56DE\u5230\u5BF9\u5E94\u7684\u573A\u666F\u91CC\u3002" : "\u53EF\u4EE5\u6362\u4E2A\u5173\u952E\u8BCD\u3001\u6807\u7B7E\u6216\u573A\u666F\uFF0C\u6216\u5230\u201C\u5DF2\u5378\u8F7D\u201D\u91CC\u6062\u590D\u6280\u80FD\u3002"),
-            hasFilter ? h("button", { type: "button", className: "skh-btn", onClick: resetFilters }, h(Icon, { name: "refresh", size: 15 }), "\u6E05\u7A7A\u7B5B\u9009") : null
+            h("span", { className: "skh-empty-art" }, h(Icon, { name: showingRemoved ? "undo" : noRecommendationPick ? "sparkles" : "search", size: 28 })),
+            h("strong", null, showingRemoved ? "\u8FD9\u91CC\u6CA1\u6709\u5DF2\u5378\u8F7D\u7684\u6280\u80FD" : noRecommendationPick ? "\u73B0\u6709\u6280\u80FD\u90FD\u4E0D\u592A\u5339\u914D\u5F53\u524D\u9700\u6C42" : filterNotes.length ? "\u6CA1\u6709\u540C\u65F6\u7B26\u5408\u8FD9\u4E9B\u6761\u4EF6\u7684\u6280\u80FD" : activeId !== "all" ? "\u8FD9\u4E2A\u573A\u666F\u6682\u65F6\u8FD8\u6CA1\u6709\u53EF\u89C1\u6280\u80FD" : "\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u6280\u80FD"),
+            h("span", null, showingRemoved ? "\u6362\u4E2A\u5173\u952E\u8BCD\u6216\u5206\u7C7B\u770B\u770B\uFF1B\u6062\u590D\u540E\u4F1A\u56DE\u5230\u5BF9\u5E94\u7684\u573A\u666F\u91CC\u3002" : noRecommendationPick ? g.recommendation?.summary || "Agent \u770B\u5B8C\u5168\u90E8\u6765\u6E90\u7684\u6280\u80FD\u540E\u6CA1\u6709\u627E\u5230\u8DB3\u591F\u5339\u914D\u7684\u9879\uFF0C\u53EF\u4EE5\u67E5\u770B\u5168\u90E8\u6280\u80FD\u624B\u52A8\u6311\u9009\u3002" : "\u53EF\u4EE5\u6362\u4E2A\u5173\u952E\u8BCD\u3001\u6807\u7B7E\u6216\u573A\u666F\uFF0C\u6216\u5230\u201C\u5DF2\u5378\u8F7D\u201D\u91CC\u6062\u590D\u6280\u80FD\u3002"),
+            hasFilter ? h("button", { type: "button", className: "skh-btn", onClick: resetFilters }, h(Icon, { name: "refresh", size: 15 }), noRecommendationPick ? "\u67E5\u770B\u5168\u90E8\u6280\u80FD" : "\u6E05\u7A7A\u7B5B\u9009") : null
           );
         } else {
           content = groups.map((group) => {
@@ -1044,6 +1645,8 @@ window.__ModuleLoader__.load({
               h("div", { className: "skh-cards" }, group.items.map((skill, index) => {
                 const skillTone = toneFor(catalog, skill.categoryId);
                 const label = skill.title;
+                const pickIndex = recommendationActive && g.recommendation ? g.recommendation.picks.findIndex((pick) => pick.name === skill.name) : -1;
+                const recommendation = pickIndex >= 0 && g.recommendation ? { rank: pickIndex + 1, reason: g.recommendation.picks[pickIndex].reason } : null;
                 return h(SkillCard, {
                   key: skill.name,
                   skill,
@@ -1051,6 +1654,7 @@ window.__ModuleLoader__.load({
                   categories: catalog.categories,
                   tone: skillTone,
                   busy: busy || g.loading,
+                  recommendation,
                   canMoveUp: index > 0,
                   canMoveDown: index < group.items.length - 1,
                   onPick: () => chooseSkill(skill),
@@ -1090,7 +1694,7 @@ window.__ModuleLoader__.load({
         "aria-label": "\u6280\u80FD\u4E2D\u5FC3",
         "data-dsh-skill-hub-picker": "",
         style: pos ? { left: pos.left, bottom: pos.bottom, width: pos.width, height: pos.height } : { left: 0, bottom: 0, width: 900, height: 640, visibility: "hidden" }
-      }, header, tagbar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body), h(Toast, null));
+      }, header, tagbar, recommendationBar, catalog ? body : h("div", { className: "skh-p-onlybody" }, body), h(Toast, null));
       return h(Portal, null, panel);
     }
     function buildEditorTree(files) {
@@ -1394,7 +1998,8 @@ window.__ModuleLoader__.load({
       const disabled = internal || skill.hidden;
       const kindTag = KIND_TAGS[skill.kind] || KIND_TAGS.installed;
       const example = String(skill.example || "").trim();
-      const cardLabel = `${skill.title}\uFF0C${skill.command}\uFF0C${skill.summary}` + (example ? `\u3002\u63D0\u793A\u8BCD\u4F8B\u5B50\uFF1A${example}` : "");
+      const recommendation = props.recommendation || null;
+      const cardLabel = `${skill.title}\uFF0C${skill.command}\uFF0C${skill.summary}` + (example ? `\u3002\u63D0\u793A\u8BCD\u4F8B\u5B50\uFF1A${example}` : "") + (recommendation ? `\u3002Agent \u63A8\u8350\u7B2C ${recommendation.rank} \u4F4D\uFF1A${recommendation.reason}` : "");
       return h(
         "div",
         {
@@ -1427,6 +2032,13 @@ window.__ModuleLoader__.load({
               skill.usageCount > 0 ? h("span", { className: "skh-usage" }, h(Icon, { name: "clock", size: 11 }), `\u7528\u8FC7 ${skill.usageCount} \u6B21`) : null
             ),
             h("span", { className: "skh-card-summary", title: skill.summary }, skill.summary),
+            recommendation ? h(
+              "span",
+              { className: "skh-card-rec" },
+              h(Icon, { name: "sparkles", size: 12 }),
+              h("strong", null, `\u63A8\u8350 #${recommendation.rank}`),
+              h("span", { className: "skh-card-rec-reason" }, recommendation.reason || "\u5F53\u524D\u9700\u6C42\u6700\u76F8\u5173\u7684\u6280\u80FD\u4E4B\u4E00")
+            ) : null,
             example ? h(
               "span",
               { className: "skh-card-example" },
@@ -1721,6 +2333,29 @@ window.__ModuleLoader__.load({
 .skh-p-scroll::-webkit-scrollbar,.skh-p-aside::-webkit-scrollbar{width:8px;height:8px}
 .skh-p-scroll::-webkit-scrollbar-thumb,.skh-p-aside::-webkit-scrollbar-thumb{background:var(--skh-border2);border-radius:99px;border:2px solid transparent;background-clip:padding-box}
 .skh-p-scroll::-webkit-scrollbar-thumb:hover,.skh-p-aside::-webkit-scrollbar-thumb:hover{background:var(--skh-muted);background-clip:padding-box;border:2px solid transparent}
+.skh-pickbtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 11px;border:0;border-radius:99px;background:linear-gradient(135deg,#4f6ef7 0%,#6d5cf1 55%,#8a5bea 100%);color:#fff;font-size:12px;font-weight:700;line-height:1;white-space:nowrap;flex:none;box-shadow:0 3px 10px rgba(79,110,247,.28),inset 0 1px 0 rgba(255,255,255,.22);transition:transform .15s,box-shadow .15s,opacity .15s}
+.skh-pickbtn:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 5px 14px rgba(79,110,247,.34),inset 0 1px 0 rgba(255,255,255,.24)}
+.skh-pickbtn:active:not(:disabled){transform:translateY(0)}
+.skh-pickbtn:disabled{opacity:.68;cursor:default;box-shadow:none}
+.skh-pickbtn.is-busy .skh-svg{animation:skh-spin 2.4s linear infinite}
+.skh-recbar{display:flex;align-items:center;gap:10px;min-width:0;padding:10px 16px;border-bottom:1px solid var(--skh-border);background:linear-gradient(90deg,rgba(79,110,247,.09),rgba(138,91,234,.065));flex:none}
+.skh-recbar.is-waiting{background:linear-gradient(90deg,rgba(79,110,247,.075),rgba(79,110,247,.025))}
+.skh-recbar.is-waiting .skh-spinner{width:16px;height:16px;flex:none;border-width:2px}
+.skh-recbar.is-error{background:rgba(217,70,70,.065)}
+.skh-recbar-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9px;flex:none;color:#4f5fea;background:rgba(79,99,234,.12)}
+.skh-recbar.is-error .skh-recbar-icon{color:#c24141;background:rgba(217,70,70,.11)}
+.skh-recbar-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.skh-recbar-text strong{font-size:12.5px;font-weight:720;color:var(--skh-text);line-height:1.4}
+.skh-recbar-text span{font-size:11.5px;line-height:1.5;color:var(--skh-text2);overflow-wrap:anywhere}
+.skh-recbar-actions{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.skh-recbtn{display:inline-flex;align-items:center;gap:4px;height:27px;padding:0 9px;border:1px solid var(--skh-border);border-radius:8px;background:var(--skh-bg);color:var(--skh-text2);font-size:11.5px;font-weight:650;white-space:nowrap}
+.skh-recbtn:hover{border-color:var(--skh-accent);color:var(--skh-accent)}
+.skh-recbtn.is-primary{border-color:transparent;background:var(--skh-accent);color:#fff}
+.skh-recbtn.is-primary:hover{filter:brightness(1.04);color:#fff}
+.skh-card-rec{display:flex;align-items:flex-start;gap:5px;margin-top:6px;padding:5px 8px;border-radius:8px;background:linear-gradient(90deg,rgba(79,110,247,.095),rgba(138,91,234,.055));color:#4351c9;font-size:11.5px;line-height:1.5}
+.skh-card-rec .skh-svg{flex:none;margin-top:2px;color:#5b5ce8}
+.skh-card-rec strong{flex:none;font-weight:720;white-space:nowrap}
+.skh-card-rec-reason{min-width:0;color:var(--skh-text2);overflow-wrap:anywhere}
 @keyframes skh-rise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes skh-spin{to{transform:rotate(360deg)}}
 @keyframes skh-toastin{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translate(-50%,0)}}
@@ -1735,6 +2370,9 @@ window.__ModuleLoader__.load({
   .skh-tagbar{gap:8px;padding:8px 12px}
   .skh-tagbar-label{font-size:0}
   .skh-tagbar-label::after{content:"\u6807\u7B7E";font-size:11.5px}
+  .skh-pickbtn{padding:0 9px}
+  .skh-recbar{align-items:flex-start;flex-wrap:wrap;padding:9px 12px}
+  .skh-recbar-actions{margin-left:38px}
   .skh-main-head{align-items:flex-start;gap:8px;padding:12px 14px 8px}
   .skh-main-titlewrap small{white-space:normal}
   .skh-main-actions{flex-direction:column;align-items:flex-end;gap:4px}
